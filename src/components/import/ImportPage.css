@@ -49,6 +49,23 @@
   margin: 0;
 }
 
+.connection-runs {
+  gap: 0;
+}
+
+.connection-runs__history > summary,
+.connection-run__diagnostics > summary {
+  padding: var(--space-2) 0;
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.connection-run__diagnostics {
+  overflow-wrap: anywhere;
+  font-size: var(--text-sm);
+}
+
 .recent-import {
   border-bottom: 1px solid var(--hairline);
 }
@@ -80,10 +97,8 @@
 }
 
 .connection-run {
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-lg);
-  padding: var(--space-4);
-  background: var(--bg-surface);
+  border-bottom: 1px solid var(--hairline);
+  padding: var(--space-1) 0;
 }
 
 .connection-account,
@@ -143,8 +158,13 @@
 }
 .connection-run__review > summary {
   cursor: pointer;
-  padding: var(--space-3) 0;
+  padding: var(--space-2) 0;
   color: var(--text-primary);
+  font-size: var(--text-sm);
+}
+.connection-run__review > summary span {
+  margin-inline-start: var(--space-2);
+  color: var(--text-secondary);
 }
 .connection-run__review .sync-review {
   box-shadow: none;

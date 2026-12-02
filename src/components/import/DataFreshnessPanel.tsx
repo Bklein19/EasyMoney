@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import type { SyncJob } from '../../../server/app/dataSync/jobs.ts';
+import { groupSyncUpdates, syncUpdateMessage } from './syncUpdates.ts';
 import { queryClient, trpc, trpcClient } from '../../api/trpc';
 import { useAccounts, type AccountRow } from '../../hooks/useAccounts';
 import { formatCurrency, formatDate } from '../../utils/formatters';
@@ -960,6 +961,7 @@ function SyncConnectionRun({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [reviewOpened, setReviewOpened] = useState(false);
   const refresh = () => queryClient.invalidateQueries({ queryKey: trpc.dataSync.jobs.queryKey() });
   const act = async (action: () => Promise<unknown>, committed = false) => {
     setBusy(true);
@@ -978,54 +980,79 @@ function SyncConnectionRun({
     }
   };
   const working = ['queued', 'running', 'importing'].includes(job.status);
-  const reviewable = job.status === 'awaiting-confirmation' && job.review;
+  const review = job.status === 'awaiting-confirmation' ? job.review : null;
+  const { summary, details } = syncUpdateMessage(job);
   return (
     <article className="connection-run">
-      <div className={`data-freshness__sync-status is-${job.status}`} role="status">
-        {working && <LoaderCircle className="spin" size={15} />}
-        <strong>{label}</strong>
-        <span>{reviewable ? 'Ready to review' : job.message}</span>
-        {['queued', 'running'].includes(job.status) ? (
-          <button
-            className="btn btn--text btn--sm"
-            disabled={busy}
-            onClick={() => void act(() => trpcClient.dataSync.cancel.mutate({ runId: job.runId }))}
-          >
-            Cancel
-          </button>
-        ) : (
-          !working &&
-          !reviewable && (
-            <button className="icon-btn" aria-label={`Dismiss ${label} update`} onClick={onDismiss}>
-              <X size={14} />
-            </button>
-          )
-        )}
-      </div>
-      {error && <p role="alert">{error}</p>}
-      {reviewable && (
-        <details className="connection-run__review">
-          <summary>Review downloaded data</summary>
-          <SyncReviewPanel
-            review={job.review!}
-            isWorking={busy}
-            error={job.error || ''}
-            onConfirm={(accountMappings, outcomeRevision) =>
-              void act(
-                () =>
-                  trpcClient.dataSync.confirm.mutate({
-                    runId: job.runId,
-                    accountMappings,
-                    outcomeRevision,
-                  }),
-                true,
-              )
-            }
-            onDiscard={() =>
-              void act(() => trpcClient.dataSync.discard.mutate({ runId: job.runId }))
-            }
-          />
+      {review ? (
+        <details
+          className="connection-run__review"
+          onToggle={(event) => {
+            if (event.currentTarget.open) setReviewOpened(true);
+          }}
+        >
+          <summary>
+            <strong>{label}</strong>
+            <span>Review downloaded data</span>
+          </summary>
+          {reviewOpened && (
+            <SyncReviewPanel
+              review={review}
+              isWorking={busy}
+              error={error || job.error || ''}
+              onConfirm={(accountMappings, outcomeRevision) =>
+                void act(
+                  () =>
+                    trpcClient.dataSync.confirm.mutate({
+                      runId: job.runId,
+                      accountMappings,
+                      outcomeRevision,
+                    }),
+                  true,
+                )
+              }
+              onDiscard={() =>
+                void act(() => trpcClient.dataSync.discard.mutate({ runId: job.runId }))
+              }
+            />
+          )}
         </details>
+      ) : (
+        <>
+          <div className={`data-freshness__sync-status is-${job.status}`} role="status">
+            {working && <LoaderCircle className="spin" size={15} />}
+            <strong>{label}</strong>
+            <span>{summary}</span>
+            {['queued', 'running'].includes(job.status) ? (
+              <button
+                className="btn btn--text btn--sm"
+                disabled={busy}
+                onClick={() =>
+                  void act(() => trpcClient.dataSync.cancel.mutate({ runId: job.runId }))
+                }
+              >
+                Cancel
+              </button>
+            ) : (
+              !working && (
+                <button
+                  className="icon-btn"
+                  aria-label={`Dismiss ${label} update`}
+                  onClick={onDismiss}
+                >
+                  <X size={14} />
+                </button>
+              )
+            )}
+          </div>
+          {error && <p role="alert">{error}</p>}
+          {details && (
+            <details className="connection-run__diagnostics">
+              <summary>Technical details</summary>
+              <p>{details}</p>
+            </details>
+          )}
+        </>
       )}
     </article>
   );
@@ -1051,14 +1078,11 @@ export default function DataFreshnessPanel({ onImportComplete }: DataFreshnessPa
   const report = freshnessQuery.data as FreshnessReport | undefined;
   const targets = targetsQuery.data || [];
   const jobs = jobsQuery.data || [];
-  const activeJobs = jobs.filter((job) =>
-    ['queued', 'running', 'awaiting-confirmation', 'importing'].includes(job.status),
-  );
-  const visibleJobs = jobs.filter(
-    (job) =>
-      activeJobs.includes(job) ||
-      (!dismissed.includes(job.runId) && Date.now() - Date.parse(job.startedAt) < 86_400_000),
-  );
+  const {
+    pending: activeJobs,
+    recent: recentJobs,
+    failed: failedJobs,
+  } = groupSyncUpdates(jobs, new Set(dismissed), Date.now());
   const accounts = (report?.accounts || []).filter(
     (account) => !focusedAccountId || account.accountId === focusedAccountId,
   );
@@ -1114,37 +1138,46 @@ export default function DataFreshnessPanel({ onImportComplete }: DataFreshnessPa
       );
     return reasons.join(' · ') || 'Up to date';
   };
+  const renderRuns = (runs: SyncJob[]) =>
+    runs.map((job) => (
+      <SyncConnectionRun
+        key={job.runId}
+        job={job}
+        label={
+          targets.find(
+            (target) =>
+              target.institutionId === job.institutionId &&
+              target.connectionId === job.connectionId,
+          )?.label ||
+          job.institutionId.replaceAll('-', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase())
+        }
+        onImportComplete={onImportComplete}
+        onDismiss={() => {
+          const next = [...dismissed, job.runId];
+          setDismissed(next);
+          try {
+            localStorage.setItem('easymoney-dismissed-sync-runs', JSON.stringify(next));
+          } catch {
+            /* Optional preference. */
+          }
+        }}
+      />
+    ));
   return (
     <section className="data-freshness" aria-label="Account updates">
-      {visibleJobs.length > 0 && (
+      {(activeJobs.length > 0 || recentJobs.length > 0) && (
         <section className="connection-runs" aria-label="Updates">
           <h2>Updates</h2>
-          {visibleJobs.map((job) => (
-            <SyncConnectionRun
-              key={job.runId}
-              job={job}
-              label={
-                targets.find(
-                  (target) =>
-                    target.institutionId === job.institutionId &&
-                    target.connectionId === job.connectionId,
-                )?.label ||
-                job.institutionId
-                  .replaceAll('-', ' ')
-                  .replace(/\b\w/g, (letter) => letter.toUpperCase())
-              }
-              onImportComplete={onImportComplete}
-              onDismiss={() => {
-                const next = [...dismissed, job.runId];
-                setDismissed(next);
-                try {
-                  localStorage.setItem('easymoney-dismissed-sync-runs', JSON.stringify(next));
-                } catch {
-                  /* Optional preference. */
-                }
-              }}
-            />
-          ))}
+          {renderRuns(activeJobs)}
+          {recentJobs.length > 0 && (
+            <details className="connection-runs__history">
+              <summary>
+                Recent updates ({recentJobs.length})
+                {failedJobs > 0 && <span> · {failedJobs} need attention</span>}
+              </summary>
+              {renderRuns(recentJobs)}
+            </details>
+          )}
         </section>
       )}
       <div className="data-freshness__header">
