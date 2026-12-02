@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import type { Page } from 'playwright';
+import { chromium, type Page } from 'playwright';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,6 +11,7 @@ import {
   bankOfAmericaStatementIndexRequests,
   bankOfAmericaAccountsFromLinks,
   buildBankOfAmericaBrowserProgram,
+  discoverBankOfAmericaAccounts,
   executeBankOfAmericaRequest,
   hasBankOfAmericaCreditCardActivity,
   isBankOfAmericaAuthenticatedPage,
@@ -214,6 +215,84 @@ describe('Bank of America institution integration', () => {
       'Multiple Bank of America credit-card accounts end in the same four digits',
     );
   });
+
+  test('discovers accounts from static HTTP without reading the live tab', async () => {
+    const overviewUrl = 'https://secure.bankofamerica.com/myaccounts/overview.go';
+    const page = {
+      url: () => overviewUrl,
+      request: {
+        fetch: async () => ({
+          url: () => overviewUrl,
+          status: () => 200,
+          statusText: () => 'OK',
+          headersArray: () => [{ name: 'content-type', value: 'text/html' }],
+          body: async () =>
+            Buffer.from(
+              '<a href="/myaccounts/brain/redirect.go?adx=synthetic">Checking - 1111</a>',
+            ),
+          dispose: async () => {},
+        }),
+      } as unknown as Page['request'],
+      content: async () => {
+        throw new Error('Should not read the live tab');
+      },
+      waitForFunction: async () => {
+        throw new Error('Should not wait for the live tab');
+      },
+    };
+    expect(await discoverBankOfAmericaAccounts(page)).toMatchObject([
+      { kind: 'checking', last4: '1111' },
+    ]);
+  });
+
+  test('uses hydrated accounts when a follow-up GET would return an empty shell or the sign-in form', async () => {
+    const browser = await chromium.launch({ channel: 'chrome', headless: true });
+    try {
+      const page = await browser.newPage();
+      await page.route('**/*', (route) =>
+        route.fulfill({
+          contentType: 'text/html',
+          body: `<title>Accounts Overview</title>
+          <a href="https://example.test/myaccounts/brain/redirect.go?adx=decoy">Checking - 9999</a>
+          <script>setTimeout(() => document.body.insertAdjacentHTML('beforeend',
+            '<a href="/myaccounts/brain/redirect.go?adx=synthetic-checking">Checking - 1111</a>' +
+            '<a href="/myaccounts/brain/redirect.go?adx=synthetic-card">Visa - 2222</a>'), 250);</script>`,
+        }),
+      );
+      for (const path of ['/myaccounts/overview.go', '/myaccounts/signin/signIn.go']) {
+        const url = `https://secure.bankofamerica.com${path}`;
+        await page.goto(url);
+        let httpReads = 0;
+        const request = {
+          fetch: async () => {
+            httpReads += 1;
+            return {
+              url: () => url,
+              status: () => 200,
+              statusText: () => 'OK',
+              headersArray: () => [{ name: 'content-type', value: 'text/html' }],
+              body: async () => Buffer.from('<title>Accounts Overview</title>'),
+              dispose: async () => {},
+            };
+          },
+        } as unknown as Page['request'];
+        expect(
+          await discoverBankOfAmericaAccounts({
+            url: page.url.bind(page),
+            content: page.content.bind(page),
+            waitForFunction: page.waitForFunction.bind(page),
+            request,
+          }),
+        ).toMatchObject([
+          { kind: 'checking', last4: '1111' },
+          { kind: 'credit-card', last4: '2222' },
+        ]);
+        expect(httpReads).toBe(path.includes('/signin/') ? 0 : 1);
+      }
+    } finally {
+      await browser.close();
+    }
+  }, 15_000);
 
   test('constructs authenticated API requests from opaque account links', () => {
     const destination =

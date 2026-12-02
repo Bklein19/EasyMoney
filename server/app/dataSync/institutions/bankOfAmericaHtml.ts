@@ -20,6 +20,9 @@ function decode(value: string): string {
 
 type HtmlChoice = { label: string; value: string };
 
+export const bankOfAmericaAccountLinkPath = '/myaccounts/brain/redirect.go';
+export const bankOfAmericaAccountLinkSelector = `a[href*="${bankOfAmericaAccountLinkPath}"]`;
+
 function choices(html: string, selector: string, attribute: string): HtmlChoice[] {
   const result: HtmlChoice[] = [];
   let current: HtmlChoice | undefined;
@@ -41,7 +44,7 @@ export function parseBankOfAmericaAccountLinks(
   html: string,
   baseUrl: string,
 ): Array<{ label: string; destination: string }> {
-  return choices(html, 'a[href*="/myaccounts/brain/redirect.go"]', 'href').map((item) => ({
+  return choices(html, bankOfAmericaAccountLinkSelector, 'href').map((item) => ({
     label: item.label,
     destination: new URL(item.value, baseUrl).toString(),
   }));

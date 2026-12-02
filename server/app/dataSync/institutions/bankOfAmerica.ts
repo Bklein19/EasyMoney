@@ -17,6 +17,8 @@ import {
   type AuthenticatedHttpResponse,
 } from '../authenticatedHttp.ts';
 import {
+  bankOfAmericaAccountLinkPath,
+  bankOfAmericaAccountLinkSelector,
   parseBankOfAmericaAccountLinks,
   parseBankOfAmericaCardMetadata,
 } from './bankOfAmericaHtml.ts';
@@ -87,6 +89,7 @@ type ValidArtifact = {
 };
 
 const loginUrl = 'https://secure.bankofamerica.com/myaccounts/signin/signIn.go';
+const loginPath = new URL(loginUrl).pathname.toLowerCase();
 const bankOfAmericaOrigin = 'https://secure.bankofamerica.com';
 const depositActivityPath = '/ogateway/addapi/v1/download/form/transaction';
 const statementIndexPath = '/ogateway/dsviewdocuments/omni/statements/v1/gatherDocuments';
@@ -174,11 +177,57 @@ function bankOfAmericaRemoteAccountKind(
 }
 
 export async function discoverBankOfAmericaAccounts(
-  page: Page,
+  page: Pick<Page, 'url' | 'request' | 'waitForFunction' | 'content'>,
 ): Promise<BankOfAmericaRemoteAccount[]> {
-  const response = await fetchBankOfAmericaHtml(page, page.url());
-  return bankOfAmericaAccountsFromLinks(
-    parseBankOfAmericaAccountLinks(response.html, response.url),
+  const overviewUrl = new URL(page.url());
+  if (overviewUrl.origin !== bankOfAmericaOrigin)
+    throw new Error('Bank of America account discovery requires the signed-in overview');
+
+  // After MFA the authenticated tab can still be on signIn.go. A new GET to
+  // that endpoint can return the sign-in screen instead of the overview.
+  if (overviewUrl.pathname.toLowerCase() !== loginPath) {
+    const response = await fetchBankOfAmericaHtml(page, overviewUrl.href);
+    const accounts = bankOfAmericaAccountsFromLinks(
+      parseBankOfAmericaAccountLinks(response.html, response.url),
+    );
+    if (accounts.length) return accounts;
+  }
+
+  // The same overview can be an HTML shell on a follow-up GET. The existing
+  // signed-in tab can hydrate it without any extra navigation or credentials.
+  const rendered = await page
+    .waitForFunction(
+      ({ origin, path, selector }) =>
+        location.origin === origin &&
+        [...document.querySelectorAll<HTMLAnchorElement>(selector)].some((link) => {
+          if (!URL.canParse(link.href)) return false;
+          const url = new URL(link.href);
+          return url.origin === origin && url.pathname === path && !!url.searchParams.get('adx');
+        }),
+      {
+        origin: bankOfAmericaOrigin,
+        path: bankOfAmericaAccountLinkPath,
+        selector: bankOfAmericaAccountLinkSelector,
+      },
+      { timeout: 30_000 },
+    )
+    .then(() => true)
+    .catch((error: unknown) => {
+      if (error instanceof Error && error.name === 'TimeoutError') return false;
+      throw error;
+    });
+  if (rendered) {
+    const url = page.url();
+    const html = await page.content();
+    if (new URL(url).origin === bankOfAmericaOrigin && page.url() === url) {
+      const renderedAccounts = bankOfAmericaAccountsFromLinks(
+        parseBankOfAmericaAccountLinks(html, url),
+      );
+      if (renderedAccounts.length) return renderedAccounts;
+    }
+  }
+  throw new Error(
+    'Bank of America account links were missing from the signed-in overview. No files were downloaded. Try updating again.',
   );
 }
 
@@ -188,7 +237,7 @@ export function bankOfAmericaAccountsFromLinks(
   const accounts = new Map<string, BankOfAmericaRemoteAccount>();
   for (const candidate of candidates) {
     const url = new URL(candidate.destination);
-    if (url.origin !== bankOfAmericaOrigin || url.pathname !== '/myaccounts/brain/redirect.go')
+    if (url.origin !== bankOfAmericaOrigin || url.pathname !== bankOfAmericaAccountLinkPath)
       continue;
     const token = url.searchParams.get('adx');
     if (!token || accounts.has(token)) continue;
@@ -201,8 +250,6 @@ export function bankOfAmericaAccountsFromLinks(
       destination: candidate.destination,
     });
   }
-  if (accounts.size === 0)
-    throw new Error('Bank of America did not expose any downloadable accounts');
   const identities = new Set<string>();
   for (const account of accounts.values()) {
     const identity = `${account.kind}:${account.last4}`;
@@ -217,7 +264,7 @@ export function bankOfAmericaAccountsFromLinks(
 }
 
 async function fetchBankOfAmericaHtml(
-  page: Page,
+  page: Pick<Page, 'url' | 'request'>,
   destination: string,
 ): Promise<{ html: string; url: string }> {
   const response = await runAuthenticatedHttpRequest(page, { url: destination });
