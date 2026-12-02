@@ -4,8 +4,8 @@ import { createBackup, inspectBackup, listBackups, restoreBackup } from './backu
 import { hasActiveSyncJobs } from './dataSync/jobs.ts';
 import {
   openPasswordManagerSetup,
-  setSharedBankLoginEnabled,
-  sharedBankLoginEnabled,
+  passwordManagerStatus,
+  turnOffPasswordManager,
 } from './dataSync/browserSession.ts';
 import { hasActiveCategorizationJobs } from './aiCategorization.ts';
 import {
@@ -547,10 +547,8 @@ export const appRouter = t.router({
   dataSync: t.router({
     jobs: t.procedure.query(() => listSyncJobs()),
     targets: t.procedure.query(() => listSyncTargets()),
-    sharedBankLogin: t.procedure.query(() => sharedBankLoginEnabled()),
-    setSharedBankLogin: t.procedure
-      .input(z.boolean())
-      .mutation(({ input }) => setSharedBankLoginEnabled(input)),
+    sharedBankLogin: t.procedure.query(() => passwordManagerStatus()),
+    turnOffPasswordManager: t.procedure.mutation(() => turnOffPasswordManager()),
     openPasswordManagerSetup: t.procedure.mutation(() => openPasswordManagerSetup()),
 
     start: t.procedure

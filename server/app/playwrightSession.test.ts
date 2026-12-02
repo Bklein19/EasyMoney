@@ -22,6 +22,7 @@ import {
   launchPersistentContextWithDeadline,
   normalizeHeadlessUserAgent,
   openInstitutionStartPage,
+  passwordManagerStatus,
   persistBrowserAuthentication,
   playwrightAuthenticationResumeUrlPath,
   playwrightAuthStatePath,
@@ -115,6 +116,35 @@ describe('development browser inspection', () => {
 });
 
 describe('Playwright session helper', () => {
+  test('enables shared sign-in once 1Password has Incognito access', async () => {
+    const profile = await mkdtemp(join(tmpdir(), 'easymoney-password-manager-'));
+    temporaryDirectories.push(profile);
+    const defaultProfile = join(profile, 'Default');
+    await mkdir(defaultProfile);
+    const extensionId = 'aeblfdkhhhdcdjpifhhbdiojplfjncoa';
+    const preferences = (registration: object) =>
+      JSON.stringify({ extensions: { settings: { [extensionId]: registration } } });
+    const securePreferences = join(defaultProfile, 'Secure Preferences');
+    const plainPreferences = join(defaultProfile, 'Preferences');
+
+    expect(await passwordManagerStatus(profile)).toBe('not-installed');
+    await writeFile(plainPreferences, preferences({ incognito: true, state: 1 }));
+    expect(await passwordManagerStatus(profile)).toBe('ready');
+    await writeFile(securePreferences, preferences({ from_webstore: true, disable_reasons: [] }));
+    expect(await passwordManagerStatus(profile)).toBe('needs-permission');
+    await writeFile(securePreferences, preferences({ incognito: true, disable_reasons: [1] }));
+    expect(await passwordManagerStatus(profile)).toBe('needs-permission');
+    await writeFile(securePreferences, preferences({ incognito: true, disable_reasons: [] }));
+    expect(await passwordManagerStatus(profile)).toBe('ready');
+    const optOut = join(profile, '.easymoney-shared-login-disabled');
+    await writeFile(optOut, 'true');
+    expect(await passwordManagerStatus(profile)).toBe('off');
+    await rm(optOut);
+    expect(await passwordManagerStatus(profile)).toBe('ready');
+    await writeFile(securePreferences, preferences({ incognito: false, disable_reasons: [] }));
+    expect(await passwordManagerStatus(profile)).toBe('needs-permission');
+  });
+
   test('uses stable platform-specific persistent profile locations', () => {
     expect(
       playwrightProfilePath('tiaa-catchup', {

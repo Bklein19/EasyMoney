@@ -121,31 +121,68 @@ function sharedBankLoginProfilePath(): string {
   return playwrightProfilePath('shared-bank-login');
 }
 
-export async function sharedBankLoginEnabled(): Promise<boolean> {
-  return fileExists(join(sharedBankLoginProfilePath(), '.easymoney-shared-login'));
+const onePasswordExtensionId = 'aeblfdkhhhdcdjpifhhbdiojplfjncoa';
+const onePasswordStoreUrl = `https://chromewebstore.google.com/detail/1password-password-manager/${onePasswordExtensionId}`;
+const onePasswordSettingsUrl = `chrome://extensions/?id=${onePasswordExtensionId}`;
+
+export async function passwordManagerStatus(
+  profilePath = sharedBankLoginProfilePath(),
+): Promise<'not-installed' | 'needs-permission' | 'off' | 'ready'> {
+  // Chrome uses Secure Preferences for extension settings on macOS. Other
+  // builds can store the same data in Preferences. Read only the extension
+  // registration in EasyMoney's dedicated profile.
+  for (const file of ['Secure Preferences', 'Preferences']) {
+    let preferences: {
+      extensions?: {
+        settings?: Record<
+          string,
+          { incognito?: boolean; disable_reasons?: number[]; state?: number }
+        >;
+      };
+    };
+    try {
+      preferences = JSON.parse(await readFile(join(profilePath, 'Default', file), 'utf8'));
+    } catch {
+      continue;
+    }
+    const extension = preferences?.extensions?.settings?.[onePasswordExtensionId];
+    if (!extension) continue;
+    if (
+      extension.incognito !== true ||
+      extension.disable_reasons?.length ||
+      (extension.state !== undefined && extension.state !== 1)
+    ) {
+      return 'needs-permission';
+    }
+    return (await fileExists(join(profilePath, '.easymoney-shared-login-disabled')))
+      ? 'off'
+      : 'ready';
+  }
+  return 'not-installed';
 }
 
-export async function setSharedBankLoginEnabled(enabled: boolean): Promise<boolean> {
+export async function sharedBankLoginEnabled(): Promise<boolean> {
+  return (await passwordManagerStatus()) === 'ready';
+}
+
+export async function turnOffPasswordManager(): Promise<void> {
   const profilePath = sharedBankLoginProfilePath();
-  const preferencePath = join(profilePath, '.easymoney-shared-login');
-  if (enabled) {
-    await mkdir(profilePath, { recursive: true, mode: 0o700 });
-    await replacePrivateJson(preferencePath, true);
-  } else {
-    await rm(preferencePath, { force: true });
-  }
-  return enabled;
+  await replacePrivateJson(join(profilePath, '.easymoney-shared-login-disabled'), true);
 }
 
 export async function openPasswordManagerSetup(): Promise<void> {
   const profilePath = sharedBankLoginProfilePath();
   await mkdir(profilePath, { recursive: true, mode: 0o700 });
+  await rm(join(profilePath, '.easymoney-shared-login-disabled'), { force: true });
+  const status = await passwordManagerStatus(profilePath);
+  if (status === 'ready') return;
+
+  const needsInstall = status === 'not-installed';
   let shown = false;
   await withPlaywrightPage(
     {
       name: '1Password setup',
-      startUrl:
-        'https://chromewebstore.google.com/detail/1password-password-manager/aeblfdkhhhdcdjpifhhbdiojplfjncoa',
+      startUrl: needsInstall ? onePasswordStoreUrl : onePasswordSettingsUrl,
       profilePath,
       persistAuthentication: false,
       forceStartUrl: true,
@@ -164,10 +201,29 @@ export async function openPasswordManagerSetup(): Promise<void> {
       });
       const observeTab = (tab: Page) => tab.on('close', closeWhenDone);
       context.on('page', observeTab);
+      let openedSettings = false;
+      const openSettingsForInstalledExtension = (worker: { url(): string }) => {
+        const currentUrl = new URL(page.url());
+        if (
+          openedSettings ||
+          !worker.url().startsWith(`chrome-extension://${onePasswordExtensionId}/`) ||
+          currentUrl.origin !== 'https://chromewebstore.google.com' ||
+          currentUrl.pathname.split('/').at(-1) !== onePasswordExtensionId
+        ) {
+          return;
+        }
+        openedSettings = true;
+        void page.goto(onePasswordSettingsUrl).catch(() => {});
+      };
       try {
+        if (needsInstall) {
+          context.on('serviceworker', openSettingsForInstalledExtension);
+          for (const worker of context.serviceWorkers()) openSettingsForInstalledExtension(worker);
+        }
         if (page.isClosed()) closeWhenDone();
         await done;
       } finally {
+        context.off('serviceworker', openSettingsForInstalledExtension);
         context.off('page', observeTab);
         context.off('close', finish);
         for (const tab of context.pages()) tab.off('close', closeWhenDone);

@@ -5,20 +5,19 @@ approval, the connector resumes its downloads.
 
 ## 1Password
 
-On **Import**, open **1Password for bank sign-in**, then click **Open 1Password
-setup**. In that Chrome window:
+On **Import**, click **Set up** next to **1Password**. In that Chrome window:
 
 1. Install the official 1Password extension and connect it to your desktop app.
-2. Open **Extensions → Manage Extensions → 1Password → Details** and turn on
-   **Allow in Incognito**.
-3. Close the setup window and enable **Use this browser for bank sign-ins** in
-   EasyMoney.
+2. In the 1Password extension details, turn on **Allow in Incognito**. If you
+   already installed the extension, **Open Chrome settings** takes you directly
+   to that page.
+3. Close the setup window. EasyMoney enables shared bank sign-in automatically.
 
 EasyMoney uses the same dedicated Chrome profile for extensions across interactive
 sign-ins. Each connection gets its own private window and its own saved session,
 including separate connections to the same bank. Interactive runs take turns using
-the shared profile. You can switch back to per-connection browsers with the same
-setting.
+the shared profile. Use **Turn off** on Import to switch back to per-connection
+browsers.
 
 ## Apple Passwords
 

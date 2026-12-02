@@ -1,7 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router';
-import { AlertTriangle, ChevronDown, History, LoaderCircle, RefreshCw, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  ChevronDown,
+  History,
+  KeyRound,
+  LoaderCircle,
+  RefreshCw,
+  X,
+} from 'lucide-react';
 import type { SyncJob } from '../../../server/app/dataSync/jobs.ts';
 import { queryClient, trpc, trpcClient } from '../../api/trpc';
 import { useAccounts, type AccountRow } from '../../hooks/useAccounts';
@@ -1264,42 +1272,53 @@ export default function DataFreshnessPanel({ onImportComplete }: DataFreshnessPa
 
 function BankSignInSettings() {
   const setting = trpc.dataSync.sharedBankLogin.queryOptions();
-  const enabled = useQuery(setting);
-  const update = useMutation(
-    trpc.dataSync.setSharedBankLogin.mutationOptions({
-      onSuccess: (value) => queryClient.setQueryData(setting.queryKey, value),
-    }),
+  const status = useQuery({ ...setting, staleTime: 0 });
+  const refreshStatus = () => queryClient.invalidateQueries({ queryKey: setting.queryKey });
+  const disable = useMutation(
+    trpc.dataSync.turnOffPasswordManager.mutationOptions({ onSettled: refreshStatus }),
   );
-  const setup = useMutation(trpc.dataSync.openPasswordManagerSetup.mutationOptions());
-  const error = enabled.error ?? update.error ?? setup.error;
+  const setup = useMutation(
+    trpc.dataSync.openPasswordManagerSetup.mutationOptions({ onSettled: refreshStatus }),
+  );
+  const error = status.error ?? disable.error ?? setup.error;
+  const labels = {
+    'not-installed': { status: 'One setup for all bank sign-ins', action: 'Set up' },
+    'needs-permission': {
+      status: 'Allow in Incognito to finish setup',
+      action: 'Open Chrome settings',
+    },
+    off: { status: 'Off for bank sign-ins', action: 'Turn on' },
+    ready: { status: 'Ready for bank sign-ins', action: 'Turn off' },
+  };
+  const current = status.data && labels[status.data];
 
   return (
-    <details className="connection-run connection-run__review">
-      <summary>1Password for bank sign-in</summary>
-      <p>
-        Install 1Password and connect it to your desktop app in the Chrome setup window. Turn on{' '}
-        <strong>Allow in Incognito</strong> in its extension settings, then close the window.
-      </p>
-      <button
-        type="button"
-        className="btn btn-secondary btn--sm"
-        disabled={setup.isPending}
-        onClick={() => setup.mutate()}
-      >
-        {setup.isPending ? 'Setup open in Chrome' : 'Open 1Password setup'}
-      </button>
-      <p>
-        <label>
-          <input
-            type="checkbox"
-            checked={enabled.data === true}
-            disabled={enabled.isPending || update.isPending || setup.isPending}
-            onChange={(event) => update.mutate(event.currentTarget.checked)}
-          />{' '}
-          Use this browser for bank sign-ins
-        </label>
-      </p>
+    <div className="bank-sign-in">
+      <div className="bank-sign-in__row">
+        <div className="bank-sign-in__label">
+          <KeyRound size={15} aria-hidden="true" />
+          <strong>1Password</strong>
+        </div>
+        <span className="bank-sign-in__status" role="status">
+          {setup.isPending ? 'Finish setup in Chrome, then close the window' : current?.status}
+        </span>
+        {current && !setup.isPending && (
+          <button
+            type="button"
+            className="btn btn--ghost btn--sm bank-sign-in__action"
+            disabled={disable.isPending}
+            onClick={() => {
+              disable.reset();
+              setup.reset();
+              if (status.data === 'ready') disable.mutate();
+              else setup.mutate();
+            }}
+          >
+            {current.action}
+          </button>
+        )}
+      </div>
       {error && <p role="alert">{error.message}</p>}
-    </details>
+    </div>
   );
 }
