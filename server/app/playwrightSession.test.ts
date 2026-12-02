@@ -309,14 +309,18 @@ describe('Playwright session helper', () => {
     ]);
   });
 
-  test('ignores Playwright enable-automation defaults for every institution browser launch', () => {
+  test('preserves password-manager extensions and native sign-in UI in institution browsers', () => {
     expect(playwrightEnableAutomationLaunchArgument).toBe('--enable-automation');
-    expect(institutionBrowserIgnoredDefaultArguments()).toEqual(['--enable-automation']);
+    const defaults = ['--enable-automation', '--disable-extensions'];
+    expect(institutionBrowserIgnoredDefaultArguments()).toEqual(defaults);
     expect(
       institutionBrowserIgnoredDefaultArguments(['--mute-audio', '--enable-automation']),
-    ).toEqual(['--mute-audio', '--enable-automation']);
+    ).toEqual(['--mute-audio', ...defaults]);
+    expect(
+      institutionBrowserIgnoredDefaultArguments(['--disable-extensions', '--mute-audio']),
+    ).toEqual(['--disable-extensions', '--mute-audio', '--enable-automation']);
     expect(institutionBrowserIgnoredDefaultArguments(true)).toBe(true);
-    expect(institutionBrowserIgnoredDefaultArguments(false)).toEqual(['--enable-automation']);
+    expect(institutionBrowserIgnoredDefaultArguments(false)).toEqual(defaults);
   });
 
   test('caches one successful normal Chrome user-agent derivation', async () => {

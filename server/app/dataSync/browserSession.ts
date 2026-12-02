@@ -392,7 +392,15 @@ export function institutionBrowserIgnoredDefaultArguments(
 ): boolean | string[] {
   if (ignoredDefaultArguments === true) return true;
   const ignoredArguments = Array.isArray(ignoredDefaultArguments) ? ignoredDefaultArguments : [];
-  return [...new Set([...ignoredArguments, playwrightEnableAutomationLaunchArgument])];
+  // These are user-owned bank-login profiles, not disposable test browsers.
+  // Keep installed password-manager extensions available for passwords and passkeys.
+  return [
+    ...new Set([
+      ...ignoredArguments,
+      playwrightEnableAutomationLaunchArgument,
+      '--disable-extensions',
+    ]),
+  ];
 }
 
 export function institutionBrowserLaunchArguments(
