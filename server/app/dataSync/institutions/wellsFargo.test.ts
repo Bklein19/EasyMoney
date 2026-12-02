@@ -141,9 +141,10 @@ test('Wells Fargo statement failures show actionable copy and retain bounded cou
   const diagnostic = safeWellsFargoDiagnostic(
     new Error(
       'Wells Fargo statement API request was not observed ' +
-        `(activation=none post-click=${'a.DocumentDetails>div.container>'.repeat(50)} ` +
+        `(activation=click-failed click-blocker=intercepted post-click=${'a.DocumentDetails>div.container>'.repeat(50)} ` +
         'control-shape=token=private operations=PrivateOperation ' +
         'path-shapes=https://example.test/private same-origin=2 other-wells-origin=1 ' +
+        'statement-endpoints=1 http-errors=0 dialogs=2 embedded-documents=0 ' +
         'pdf-responses=0 json-document-urls=0 download-events=0 direct-links=0 ' +
         'rejected-direct-links=0 new-pages=1)',
     ),
@@ -153,6 +154,10 @@ test('Wells Fargo statement failures show actionable copy and retain bounded cou
   expect(diagnostic).toContain('Try updating this connection again');
   expect(diagnostic).toContain('Your existing data has not changed');
   expect(diagnostic).toContain('statement-request-not-observed');
+  expect(diagnostic).toContain('activation=click-failed');
+  expect(diagnostic).toContain('click-blocker=intercepted');
+  expect(diagnostic).toContain('statement-endpoints=1');
+  expect(diagnostic).toContain('dialogs=2');
   expect(diagnostic).toContain('same-origin=2');
   expect(diagnostic).toContain('new-pages=1');
   expect(diagnostic).not.toContain('DocumentDetails');
@@ -165,11 +170,13 @@ test('Wells Fargo statement failure diagnostics reject arbitrary counter content
   const diagnostic = safeWellsFargoDiagnostic(
     new Error(
       'Wells Fargo statement API request was not observed ' +
-        '(same-origin=999999999 other-wells-origin=secret pdf-responses=1234567890 ' +
+        '(activation=clicked-secret click-blocker=intercepted-secret same-origin=999999999 other-wells-origin=secret pdf-responses=1234567890 ' +
         'download-events=1secret direct-links=-1 new-pages=3)',
     ),
   );
   expect(diagnostic).toContain('same-origin=999');
+  expect(diagnostic).not.toContain('activation=');
+  expect(diagnostic).not.toContain('click-blocker=');
   expect(diagnostic).toContain('new-pages=3');
   expect(diagnostic).not.toContain('other-wells-origin=');
   expect(diagnostic).not.toContain('pdf-responses=');

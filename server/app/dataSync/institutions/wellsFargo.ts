@@ -1283,8 +1283,14 @@ async function captureWellsFargoStatementRequest(
   const requestPathShapes = new Set<string>();
   let directLinkCount = 0;
   let rejectedDirectLinkCount = 0;
+  let httpErrorCount = 0;
+  let statementEndpointCount = 0;
+  let popupsOpened = 0;
+  let postClickDialogs = 0;
+  let postClickDocuments = 0;
   let postClickShape = 'not-inspected';
-  let activationFailureReason = 'none';
+  let activation = 'pending';
+  let clickBlocker: string | undefined;
   let settleRequest: ((capture: WellsFargoStatementRequestCapture) => void) | undefined;
   let rejectRequest: ((error: Error) => void) | undefined;
   const observedRequests = new Map<string, Request>();
@@ -1361,6 +1367,9 @@ async function captureWellsFargoStatementRequest(
       requestPathShapes.add(`${method}:${resourceType}:${pathShape}`);
       if (destination.origin === pageOrigin) {
         sameOriginRequestCount += 1;
+        if (/(?:^|\/)(?:edocs|statements?|documents?)(?:\/|$)/i.test(destination.pathname)) {
+          statementEndpointCount += 1;
+        }
         observedRequests.set(destination.toString(), request);
         const postData = request.postData() ?? '';
         if (/statement|document|download|pdf/i.test(postData)) {
@@ -1403,8 +1412,10 @@ async function captureWellsFargoStatementRequest(
   };
   const pendingResponses = new Set<Promise<void>>();
   const inspectResponse = async (response: Response): Promise<void> => {
-    if (!settleRequest || response.status() < 200 || response.status() >= 300) return;
+    if (!settleRequest) return;
     const request = response.request();
+    if (response.status() >= 400 && observedRequests.has(request.url())) httpErrorCount += 1;
+    if (response.status() < 200 || response.status() >= 300) return;
     if (!isWellsFargoReplayableStatementRequest(request, pageUrl)) return;
     const headers: Record<string, string> = await response.allHeaders().catch(() => ({}));
     const contentType = headers['content-type']?.toLowerCase() ?? '';
@@ -1516,7 +1527,10 @@ async function captureWellsFargoStatementRequest(
     downloadPages.add(candidatePage);
     candidatePage.on('download', downloadHandler);
   };
-  const pageHandler = (candidatePage: Page): void => attachDownloadHandler(candidatePage);
+  const pageHandler = (candidatePage: Page): void => {
+    popupsOpened += 1;
+    attachDownloadHandler(candidatePage);
+  };
   for (const candidatePage of context.pages()) attachDownloadHandler(candidatePage);
   context.on('page', pageHandler);
   const routeHandler = async (route: Route): Promise<void> => {
@@ -1607,8 +1621,27 @@ async function captureWellsFargoStatementRequest(
             timeout: 1_000,
           })
           .then(() => true)
-          .catch(() => false);
-        if (clicked) return;
+          .catch((error: unknown) => {
+            const message = error instanceof Error ? error.message : '';
+            clickBlocker = /intercepts pointer events/i.test(message)
+              ? 'intercepted'
+              : /not visible|hidden/i.test(message)
+                ? 'hidden'
+                : /not enabled|disabled/i.test(message)
+                  ? 'disabled'
+                  : /detached|not attached/i.test(message)
+                    ? 'detached'
+                    : /not stable/i.test(message)
+                      ? 'moving'
+                      : /outside of the viewport/i.test(message)
+                        ? 'outside-viewport'
+                        : 'unknown';
+            return false;
+          });
+        if (clicked) {
+          activation = 'clicked';
+          return;
+        }
       }
       await page.waitForTimeout(100).catch(() => {});
     }
@@ -1618,9 +1651,11 @@ async function captureWellsFargoStatementRequest(
   })().catch((error) => {
     const errorMessage = error instanceof Error ? error.message : '';
     const safeResolution = errorMessage.match(/\(matches=(\d+)\)$/)?.[1];
-    activationFailureReason =
+    activation =
       safeResolution !== undefined
-        ? `match-count-${safeResolution}`
+        ? safeResolution === '1'
+          ? 'click-failed'
+          : `match-count-${safeResolution}`
         : error instanceof Error && error.name === 'TimeoutError'
           ? 'timeout'
           : 'rejected';
@@ -1714,11 +1749,11 @@ async function captureWellsFargoStatementRequest(
           localShapes.push(localShape);
         }
         dialogCount += await frame
-          .locator('[role="dialog"], [aria-modal="true"]')
+          .locator(':is([role="dialog"], [aria-modal="true"], dialog[open]):visible')
           .count()
           .catch(() => 0);
         embeddedDocumentCount += await frame
-          .locator('iframe, embed[type*="pdf"], object[type*="pdf"]')
+          .locator(':is(iframe[src*="/edocs/"], embed[type*="pdf"], object[type*="pdf"]):visible')
           .count()
           .catch(() => 0);
       }
@@ -1726,6 +1761,8 @@ async function captureWellsFargoStatementRequest(
     postClickShape =
       `matches=${matchingDateControlCount}:` +
       `${localShapes.join('|') || 'none'}:dialogs=${dialogCount}:embedded=${embeddedDocumentCount}`;
+    postClickDialogs = dialogCount;
+    postClickDocuments = embeddedDocumentCount;
     const probeDeadline = Date.now() + 12_000;
     while (settleRequest && Date.now() < probeDeadline) {
       const observedLinks: Array<{
@@ -1778,7 +1815,7 @@ async function captureWellsFargoStatementRequest(
             })
             .then(() => true)
             .catch(() => false);
-          if (!activated) activationFailureReason = 'direct-link-rejected';
+          if (!activated) activation = 'direct-link-rejected';
           continue;
         }
         if (!destination) rejectedDirectLinkCount += 1;
@@ -1795,8 +1832,10 @@ async function captureWellsFargoStatementRequest(
             reject(
               new Error(
                 'Wells Fargo statement API request was not observed ' +
-                  `(activation=${activationFailureReason} post-click=${postClickShape} ` +
+                  `(activation=${activation} click-blocker=${clickBlocker ?? 'none'} post-click=${postClickShape} ` +
                   `control-shape=${statementControlShape} ` +
+                  `statement-endpoints=${statementEndpointCount} http-errors=${httpErrorCount} ` +
+                  `dialogs=${postClickDialogs} embedded-documents=${postClickDocuments} ` +
                   `same-origin=${sameOriginRequestCount} other-wells-origin=${otherWellsOriginRequestCount} ` +
                   `operations=${[...operationNames].sort().join(',') || 'none'} ` +
                   `path-shapes=${[...requestPathShapes].sort().join(',') || 'none'} ` +
@@ -1807,7 +1846,7 @@ async function captureWellsFargoStatementRequest(
                   `html-responses=${htmlResponseCount} ` +
                   `binary-responses=${binaryResponseCount} download-events=${downloadEventCount} ` +
                   `direct-links=${directLinkCount} rejected-direct-links=${rejectedDirectLinkCount} ` +
-                  `new-pages=${context.pages().filter((candidate) => !existingPages.has(candidate)).length})`,
+                  `new-pages=${popupsOpened})`,
               ),
             ),
           12_000,
@@ -2552,15 +2591,27 @@ export function safeWellsFargoDiagnostic(error: unknown): string {
     error instanceof Error ? [...(error.stack?.matchAll(/wellsFargo\.ts:(\d+):\d+/g) ?? [])] : [];
   const sourceLine = sourceLines[1]?.[1] ?? sourceLines[0]?.[1];
   const rawMessage = String(error instanceof Error ? error.message : error);
+  const activation = rawMessage.match(
+    /\(activation=(pending|clicked|click-failed|match-count-[0-9]{1,3}|timeout|rejected|direct-link-rejected)(?=[ )])/,
+  )?.[1];
+  const clickBlocker = rawMessage.match(
+    / click-blocker=(intercepted|hidden|disabled|detached|moving|outside-viewport|unknown)(?=[ )])/,
+  )?.[1];
   // Keep actionable copy and a bounded set of safe counters. DOM shapes and
   // arbitrary operation/path names must not consume the diagnostic budget or
   // become the import page's error message.
   const message = rawMessage.startsWith('Wells Fargo statement API request was not observed')
     ? 'Wells Fargo could not open a statement download. Try updating this connection again. ' +
       'Your existing data has not changed. (statement-request-not-observed' +
+      (activation ? ` activation=${activation}` : '') +
+      (clickBlocker ? ` click-blocker=${clickBlocker}` : '') +
       [
         'same-origin',
         'other-wells-origin',
+        'statement-endpoints',
+        'http-errors',
+        'dialogs',
+        'embedded-documents',
         'pdf-responses',
         'json-document-urls',
         'download-events',
