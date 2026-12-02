@@ -71,3 +71,13 @@ test('keeps Wells Fargo counters out of the visible summary', () => {
     details: 'statement-request-not-observed pdf-responses=0)',
   });
 });
+
+test('explains how to recover when a Wells Fargo dialog intercepts the statement click', () => {
+  const update = syncUpdateMessage({
+    institutionId: 'wells-fargo',
+    message:
+      'Could not download. (statement-request-not-observed click-blocker=intercepted dialogs=1)',
+  });
+  expect(update.summary).toContain('check the Wells Fargo browser window');
+  expect(update.details).toContain('click-blocker=intercepted');
+});

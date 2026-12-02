@@ -76,7 +76,7 @@ type RunOptions = {
   isAuthenticated?: (page: Page) => boolean | Promise<boolean>;
   waitUntilAuthenticated?: (page: Page, timeoutMs: number) => Promise<void>;
   onProgress?: (message: string) => void;
-  programBindings?: Record<string, unknown>;
+  programBindings?: Record<string, unknown> | ((headless: boolean) => Record<string, unknown>);
   completionDescription: string;
   completionDurationMs?: number;
 };
@@ -1900,6 +1900,10 @@ export async function runInstitutionBrowserProgram<T extends Record<string, unkn
       async (page, context) => {
         const interactiveAuthenticationEnabled =
           allowInteractiveAuthentication && (options.allowInteractiveAuthentication ?? true);
+        const bindings =
+          typeof options.programBindings === 'function'
+            ? options.programBindings(headless)
+            : (options.programBindings ?? {});
         let activePage = page;
         let authenticationResumeUrl: string | undefined;
         const deadline = Date.now() + (options.authenticationTimeoutMs ?? 10 * 60_000);
@@ -1923,7 +1927,7 @@ export async function runInstitutionBrowserProgram<T extends Record<string, unkn
         };
         await checkpointAuthentication();
         let result = decodeInstitutionBrowserProgramResult<T>(
-          await program(activePage, reportProgress, options.programBindings ?? {}),
+          await program(activePage, reportProgress, bindings),
         );
         if (result.status === 'login-required' && interactiveAuthenticationEnabled) {
           await showAuthenticationChapter(
@@ -1952,7 +1956,7 @@ export async function runInstitutionBrowserProgram<T extends Record<string, unkn
           await checkpointAuthentication();
           reportProgress('Authentication complete. Continuing downloads.');
           result = decodeInstitutionBrowserProgramResult<T>(
-            await program(activePage, reportProgress, options.programBindings ?? {}),
+            await program(activePage, reportProgress, bindings),
           );
         }
         if (interactiveAuthenticationEnabled && result.status === 'login-required') {

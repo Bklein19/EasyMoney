@@ -8,6 +8,7 @@ import { wellsFargoActivityParser } from '../../importParsers/wellsFargoActivity
 import { parseWellsFargoStatementText } from '../../importParsers/moneyParsers/wells-fargo-statement-pdf.ts';
 import {
   buildWellsFargoBrowserProgram,
+  captureWellsFargoStatementRequest,
   clickWellsFargoAccountControl,
   createWellsFargoProgress,
   ensureWellsFargoAccountSummary,
@@ -73,6 +74,56 @@ test('clicks the discovered statement action even when the date is not an anchor
     await browser.close();
   }
 }, 15_000);
+
+test.each([true, false])(
+  'resumes the statement click after a blocking dialog (verified preview=%s)',
+  async (verifiedPreview) => {
+    const browser = await chromium.launch({ channel: 'chrome', headless: true });
+    try {
+      const page = await browser.newPage();
+      const origin = 'https://connect.secure.wellsfargo.com';
+      const pdf = '%PDF-1.4\n% Synthetic statement bytes\n%%EOF\n';
+      await page.route('**/*', async (route) => {
+        const path = new URL(route.request().url()).pathname;
+        if (path === '/fixture-download')
+          return route.fulfill({ contentType: 'application/pdf', body: pdf });
+        if (path !== '/fixture-statements')
+          return route.fulfill({ contentType: 'text/html', body: 'Preview' });
+        return route.fulfill({
+          contentType: 'text/html',
+          body: `
+          <div class="statement-row"><span>Sep. 13, 2026</span>
+            <button onclick="fetch('/fixture-download')">Download PDF</button>
+          </div>
+          <div role="dialog" style="position:fixed;inset:0;background:white">
+            <button onclick="this.parentElement.remove()">Close statement</button>
+            <iframe src="${verifiedPreview ? '/edocs/documents/retrieve/fixture-preview' : '/ordinary-dialog-content'}"></iframe>
+          </div>`,
+        });
+      });
+      await page.goto(origin + '/fixture-statements');
+      let prompts = 0;
+      const capture = await captureWellsFargoStatementRequest(
+        page,
+        '2026-09-13',
+        'fixture',
+        undefined,
+        async () => {
+          prompts += 1;
+          expect(await page.getByRole('dialog').isVisible()).toBe(true);
+          // Simulate the user dismissing the unidentified dialog.
+          await page.getByRole('button', { name: 'Close statement' }).click();
+        },
+      );
+      expect(capture.request.url).toBe(origin + '/fixture-download');
+      expect(wellsFargoStatementBodyFromApiResponse(capture.capturedResponse).toString()).toBe(pdf);
+      expect(prompts).toBe(verifiedPreview ? 0 : 1);
+    } finally {
+      await browser.close();
+    }
+  },
+  20_000,
+);
 
 test('Wells Fargo progress reports PII-free elapsed phase timing', () => {
   const events: WellsFargoProgressEvent[] = [];

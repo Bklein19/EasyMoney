@@ -45,9 +45,14 @@ export function syncUpdateMessage(job: Pick<SyncJob, 'institutionId' | 'message'
   const marker = ' (statement-request-not-observed';
   const at = job.message.indexOf(marker);
   if (job.institutionId === 'wells-fargo' && at !== -1) {
+    const details = job.message.slice(at + 2);
+    const dialogBlockedClick =
+      /\bclick-blocker=intercepted\b/.test(details) && /\bdialogs=[1-9]\d*\b/.test(details);
     return {
-      summary: 'Could not download a statement. No data changed.',
-      details: job.message.slice(at + 2),
+      summary: dialogBlockedClick
+        ? 'The statement download was blocked. Retry and check the Wells Fargo browser window for a dialog.'
+        : 'Could not download a statement. No data changed.',
+      details,
     };
   }
   return { summary: job.message };

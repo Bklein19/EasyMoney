@@ -5,6 +5,7 @@ import { wellsFargoActivityParser } from '../../importParsers/wellsFargoActivity
 import { wellsFargoStatementParser } from '../../importParsers/wellsFargoStatement.ts';
 import {
   decodeInstitutionBrowserProgramResult,
+  deliverHeadedBrowserWindow,
   runInstitutionBrowserProgram,
 } from '../browserSession.ts';
 import {
@@ -15,7 +16,7 @@ import {
   safeBrowserRequestHeaders,
   type BrowserNativeResponse,
 } from '../browserRequest.ts';
-import type { Download, Frame, Page, Request, Response, Route } from 'playwright';
+import type { Download, Frame, Locator, Page, Request, Response, Route } from 'playwright';
 
 const LOGIN_URL = 'https://connect.secure.wellsfargo.com/auth/login/present';
 const ACCOUNT_SUMMARY_URL = 'https://connect.secure.wellsfargo.com/accounts/start';
@@ -26,6 +27,8 @@ const ACTIVITY_FILENAME =
 const STATEMENT_FILENAME =
   /^wells-fargo-(checking|savings|credit-card)-(\d{4})-(\d{4}-\d{2}-\d{2})\.pdf$/i;
 const STATEMENT_PATH_PREFIX = '/edocs/documents/retrieve/';
+const statementDialogSelector = '[role="dialog"], [aria-modal="true"], dialog[open]';
+const visibleStatementDialog = `:is(${statementDialogSelector}):visible`;
 const MAX_STATEMENT_BYTES = 25_000_000;
 const AUTHENTICATION_PROBE_TIMEOUT_MS = 10_000;
 
@@ -203,11 +206,40 @@ type BrowserResult = {
   unavailable: WellsFargoUnavailableArtifact[];
 };
 
-function wellsFargoBrowserBindings(outputDir: string, onProgress: WellsFargoProgressReporter) {
+function wellsFargoBrowserBindings(
+  outputDir: string,
+  onProgress: WellsFargoProgressReporter,
+  headless = true,
+) {
   return {
     accountCapabilities: wellsFargoAccountCapabilities,
     discoverAccounts: discoverWellsFargoAccounts,
-    discoverStatements: discoverWellsFargoStatements,
+    discoverStatements: (
+      page: Page,
+      account: WellsFargoAccountIdentity,
+      from: string,
+      through: string,
+    ) =>
+      discoverWellsFargoStatements(
+        page,
+        account,
+        from,
+        through,
+        headless
+          ? undefined
+          : async (blockedPage) => {
+              await deliverHeadedBrowserWindow(blockedPage, blockedPage.context(), {
+                headless: false,
+              });
+              onProgress({
+                step: 'statement-metadata',
+                status: 'waiting',
+                timestamp: new Date().toISOString(),
+                message:
+                  'Dismiss the dialog blocking statements in Wells Fargo’s Chrome window. The update will continue automatically.',
+              });
+            },
+      ),
     downloadArtifact: (
       page: Page,
       plan: ArtifactPlan,
@@ -1255,11 +1287,62 @@ export async function locateWellsFargoStatementControls(frame: Frame, statementD
   );
 }
 
-async function captureWellsFargoStatementRequest(
+async function closeWellsFargoBlockingStatementViewer(
+  frame: Frame,
+  control: Locator,
+  pageUrl: string,
+): Promise<boolean> {
+  const marker = 'data-easymoney-wf-blocking-viewer';
+  const viewer = frame.locator(`[${marker}]`);
+  try {
+    const urls = await control.evaluate(
+      (element, { selector, marker }) => {
+        const bounds = element.getBoundingClientRect();
+        // Match the center of the visible portion of the target, as after scrolling for a click.
+        const x = (Math.max(0, bounds.left) + Math.min(innerWidth, bounds.right)) / 2;
+        const y = (Math.max(0, bounds.top) + Math.min(innerHeight, bounds.bottom)) / 2;
+        const hit = document.elementFromPoint(x, y);
+        const dialog = hit?.closest(selector);
+        if (!dialog || dialog.contains(element)) return [];
+        const urls = [...dialog.querySelectorAll('iframe[src], embed[src], object[data]')]
+          .filter(
+            (candidate) =>
+              candidate.getClientRects().length > 0 &&
+              getComputedStyle(candidate).visibility === 'visible',
+          )
+          .map(
+            (candidate) => candidate.getAttribute('src') ?? candidate.getAttribute('data') ?? '',
+          );
+        if (urls.length) dialog.setAttribute(marker, '');
+        return urls;
+      },
+      { selector: statementDialogSelector, marker },
+      { timeout: 1_000 },
+    );
+    if (!urls.some((url) => wellsFargoStatementDocumentUrl(url, pageUrl))) return false;
+    const close = viewer.getByRole('button', {
+      name: /^close(?: (?:statement|document|dialog|preview))?$/i,
+    });
+    if ((await close.count()) !== 1) return false;
+    await close.click({ timeout: 1_000 });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await viewer
+      .evaluateAll((dialogs, attribute) => {
+        for (const dialog of dialogs) dialog.removeAttribute(attribute);
+      }, marker)
+      .catch(() => {});
+  }
+}
+
+export async function captureWellsFargoStatementRequest(
   page: Page,
   statementDate: string,
   statementControlShape: string,
   statementDestination?: string,
+  onBlocked?: (page: Page) => Promise<void>,
 ): Promise<WellsFargoStatementRequestCapture> {
   const context = page.context();
   const pageUrl = page.url();
@@ -1573,14 +1656,18 @@ async function captureWellsFargoStatementRequest(
   context.on('response', responseHandler);
   await context.route('**/edocs/documents/retrieve/**', routeHandler);
   let timeout: ReturnType<typeof setTimeout> | undefined;
+  let captureFinished = false;
+  const awaitingRequest = () => !captureFinished && Boolean(settleRequest);
   const click = (async () => {
-    const resolutionDeadline = Date.now() + 5_000;
+    let resolutionDeadline = Date.now() + 5_000;
     let lastMatchingControlCount = 0;
-    while (Date.now() < resolutionDeadline) {
-      const matchingControlSets: Array<ReturnType<Page['locator']>> = [];
-      let matchingControlCount = 0;
+    let triedViewer = false;
+    let requestedHelp = false;
+    while (awaitingRequest() && Date.now() < resolutionDeadline) {
+      const matchingControls: Array<{ frame: Frame; control: Locator }> = [];
       for (const candidatePage of context.pages().filter((item) => !item.isClosed())) {
         for (const frame of candidatePage.frames()) {
+          if (!URL.canParse(frame.url()) || new URL(frame.url()).origin !== pageOrigin) continue;
           if (statementDestination) {
             const links = frame.locator('a[href*="' + STATEMENT_PATH_PREFIX + '"]');
             const destinations = await links
@@ -1596,26 +1683,25 @@ async function captureWellsFargoStatementRequest(
                 statementDestination
               )
                 continue;
-              matchingControlSets.push(links.nth(index));
-              matchingControlCount += 1;
+              matchingControls.push({ frame, control: links.nth(index) });
             }
-          } else if (URL.canParse(frame.url()) && new URL(frame.url()).origin === pageOrigin) {
+          } else {
             const controls = await locateWellsFargoStatementControls(frame, statementDate).catch(
               () => [],
             );
-            matchingControlSets.push(...controls);
-            matchingControlCount += controls.length;
+            matchingControls.push(...controls.map((control) => ({ frame, control })));
           }
         }
       }
-      lastMatchingControlCount = matchingControlCount;
-      if (matchingControlCount > 1 || matchingControlSets.length > 1) {
+      lastMatchingControlCount = matchingControls.length;
+      if (lastMatchingControlCount > 1) {
         throw new Error(
-          `Wells Fargo statement control could not be resolved (matches=${matchingControlCount})`,
+          `Wells Fargo statement control could not be resolved (matches=${lastMatchingControlCount})`,
         );
       }
-      if (matchingControlCount === 1 && matchingControlSets.length === 1) {
-        const clicked = await matchingControlSets[0]!
+      const match = matchingControls[0];
+      if (match && awaitingRequest()) {
+        const clicked = await match.control
           .click({
             noWaitAfter: true,
             timeout: 1_000,
@@ -1641,6 +1727,33 @@ async function captureWellsFargoStatementRequest(
         if (clicked) {
           activation = 'clicked';
           return;
+        }
+        if (clickBlocker === 'intercepted' && awaitingRequest()) {
+          if (!triedViewer) {
+            triedViewer = true;
+            if (await closeWellsFargoBlockingStatementViewer(match.frame, match.control, pageUrl)) {
+              resolutionDeadline = Math.max(resolutionDeadline, Date.now() + 5_000);
+              continue;
+            }
+          }
+          if (onBlocked && !requestedHelp) {
+            const blockedPage = match.frame.page();
+            const dialogs = await Promise.all(
+              blockedPage.frames().map((frame) =>
+                frame
+                  .locator(visibleStatementDialog)
+                  .count()
+                  .catch(() => 0),
+              ),
+            );
+            if (dialogs.some((count) => count > 0)) {
+              requestedHelp = true;
+              const delivered = await onBlocked(blockedPage)
+                .then(() => true)
+                .catch(() => false);
+              if (delivered) resolutionDeadline = Date.now() + 90_000;
+            }
+          }
         }
       }
       await page.waitForTimeout(100).catch(() => {});
@@ -1749,7 +1862,7 @@ async function captureWellsFargoStatementRequest(
           localShapes.push(localShape);
         }
         dialogCount += await frame
-          .locator(':is([role="dialog"], [aria-modal="true"], dialog[open]):visible')
+          .locator(visibleStatementDialog)
           .count()
           .catch(() => 0);
         embeddedDocumentCount += await frame
@@ -1826,34 +1939,39 @@ async function captureWellsFargoStatementRequest(
   try {
     return await Promise.race([
       observedRequest,
-      new Promise<never>((_resolve, reject) => {
-        timeout = setTimeout(
-          () =>
-            reject(
-              new Error(
-                'Wells Fargo statement API request was not observed ' +
-                  `(activation=${activation} click-blocker=${clickBlocker ?? 'none'} post-click=${postClickShape} ` +
-                  `control-shape=${statementControlShape} ` +
-                  `statement-endpoints=${statementEndpointCount} http-errors=${httpErrorCount} ` +
-                  `dialogs=${postClickDialogs} embedded-documents=${postClickDocuments} ` +
-                  `same-origin=${sameOriginRequestCount} other-wells-origin=${otherWellsOriginRequestCount} ` +
-                  `operations=${[...operationNames].sort().join(',') || 'none'} ` +
-                  `path-shapes=${[...requestPathShapes].sort().join(',') || 'none'} ` +
-                  `request-document-markers=${documentMarkerRequestCount} date-matched-requests=${dateMatchedRequestCount} ` +
-                  `document=${documentRequestCount} fetch=${fetchRequestCount} xhr=${xhrRequestCount} ` +
-                  `pdf-responses=${pdfResponseCount} json-responses=${jsonResponseCount} ` +
-                  `json-document-markers=${jsonDocumentMarkerCount} json-document-urls=${jsonDocumentUrlCount} ` +
-                  `html-responses=${htmlResponseCount} ` +
-                  `binary-responses=${binaryResponseCount} download-events=${downloadEventCount} ` +
-                  `direct-links=${directLinkCount} rejected-direct-links=${rejectedDirectLinkCount} ` +
-                  `new-pages=${popupsOpened})`,
-              ),
-            ),
-          12_000,
-        );
-      }),
+      click.then(
+        () =>
+          new Promise<never>((_resolve, reject) => {
+            if (captureFinished) return;
+            timeout = setTimeout(
+              () =>
+                reject(
+                  new Error(
+                    'Wells Fargo statement API request was not observed ' +
+                      `(activation=${activation} click-blocker=${clickBlocker ?? 'none'} post-click=${postClickShape} ` +
+                      `control-shape=${statementControlShape} ` +
+                      `statement-endpoints=${statementEndpointCount} http-errors=${httpErrorCount} ` +
+                      `dialogs=${postClickDialogs} embedded-documents=${postClickDocuments} ` +
+                      `same-origin=${sameOriginRequestCount} other-wells-origin=${otherWellsOriginRequestCount} ` +
+                      `operations=${[...operationNames].sort().join(',') || 'none'} ` +
+                      `path-shapes=${[...requestPathShapes].sort().join(',') || 'none'} ` +
+                      `request-document-markers=${documentMarkerRequestCount} date-matched-requests=${dateMatchedRequestCount} ` +
+                      `document=${documentRequestCount} fetch=${fetchRequestCount} xhr=${xhrRequestCount} ` +
+                      `pdf-responses=${pdfResponseCount} json-responses=${jsonResponseCount} ` +
+                      `json-document-markers=${jsonDocumentMarkerCount} json-document-urls=${jsonDocumentUrlCount} ` +
+                      `html-responses=${htmlResponseCount} ` +
+                      `binary-responses=${binaryResponseCount} download-events=${downloadEventCount} ` +
+                      `direct-links=${directLinkCount} rejected-direct-links=${rejectedDirectLinkCount} ` +
+                      `new-pages=${popupsOpened})`,
+                  ),
+                ),
+              12_000,
+            );
+          }),
+      ),
     ]);
   } finally {
+    captureFinished = true;
     if (timeout) clearTimeout(timeout);
     settleRequest = undefined;
     rejectRequest = undefined;
@@ -1894,6 +2012,7 @@ async function discoverWellsFargoStatements(
   account: WellsFargoAccountIdentity,
   from: string,
   through: string,
+  onBlocked?: (page: Page) => Promise<void>,
 ): Promise<WellsFargoStatementCandidate[]> {
   const control = page.getByRole('link', { name: /^View Statements$/i }).first();
   await control.click();
@@ -2280,6 +2399,7 @@ async function discoverWellsFargoStatements(
       statementDate,
       'statement' in source ? 'verified-direct-link' : source.statementControl.shape,
       'statement' in source ? source.statement.destination : undefined,
+      onBlocked,
     );
     capturedStatements.push({
       date: statementDate,
@@ -2908,7 +3028,7 @@ export async function runWellsFargoSync(
       isAuthenticated: isWellsFargoAuthenticatedPage,
       waitUntilAuthenticated: waitUntilWellsFargoAuthenticated,
       onProgress: (message) => onProgress(wellsFargoBrowserWindowProgress(message)),
-      programBindings: wellsFargoBrowserBindings(outputDir, onProgress),
+      programBindings: (headless) => wellsFargoBrowserBindings(outputDir, onProgress, headless),
     },
   );
   if (result.status === 'login-required') {
