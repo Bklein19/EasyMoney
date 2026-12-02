@@ -1171,13 +1171,13 @@ export default function DataFreshnessPanel({ onImportComplete }: DataFreshnessPa
           <h2>Updates</h2>
           {renderRuns(activeJobs)}
           {recentJobs.length > 0 && (
-            <details className="connection-runs__history">
-              <summary>
+            <div>
+              <h3 className="connection-runs__recent-heading">
                 Recent updates ({recentJobs.length})
                 {failedJobs > 0 && <span> · {failedJobs} need attention</span>}
-              </summary>
+              </h3>
               {renderRuns(recentJobs)}
-            </details>
+            </div>
           )}
         </section>
       )}
