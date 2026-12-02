@@ -13,7 +13,7 @@ function fixture() {
     CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT, type TEXT, reportingClosedOn TEXT);
     CREATE TABLE ledgerTransactions (ledgerTransactionId TEXT, accountId INTEGER, date TEXT, amountCents INTEGER, description TEXT);
     CREATE TABLE ledgerBalances (accountId INTEGER, month TEXT, balanceCents INTEGER, capturedAt TEXT);
-    CREATE TABLE sourceFiles (id INTEGER PRIMARY KEY, importFileId INTEGER, sourceType TEXT, status TEXT, contentHash TEXT DEFAULT 'synthetic');
+    CREATE TABLE sourceFiles (id INTEGER PRIMARY KEY, importFileId INTEGER, sourceType TEXT, status TEXT, contentHash TEXT DEFAULT 'synthetic', parserName TEXT);
     CREATE TABLE reviewedDistinctOverlaps (leftKey TEXT, rightKey TEXT, reason TEXT, createdAt TEXT, PRIMARY KEY(leftKey,rightKey));
     CREATE TABLE sourceAccounts (id INTEGER PRIMARY KEY, sourceFileId INTEGER, accountId INTEGER);
     CREATE TABLE importRows (id INTEGER PRIMARY KEY, rowIndex INTEGER);
@@ -22,10 +22,15 @@ function fixture() {
     INSERT INTO accounts (id,name,type) VALUES (1, 'Synthetic checking', 'checking'), (2, 'Other checking', 'checking');
   `);
   let transactionId = 0;
-  const file = (id: number, status = 'previewed', sourceType = 'activity-export') => {
+  const file = (
+    id: number,
+    status = 'previewed',
+    sourceType = 'activity-export',
+    parserName?: string,
+  ) => {
     db.prepare(
-      'INSERT INTO sourceFiles(id,importFileId,sourceType,status) VALUES (?, ?, ?, ?)',
-    ).run(id, id, sourceType, status);
+      'INSERT INTO sourceFiles(id,importFileId,sourceType,status,parserName) VALUES (?, ?, ?, ?, ?)',
+    ).run(id, id, sourceType, status, parserName ?? null);
     db.prepare('INSERT INTO sourceAccounts VALUES (?, ?, ?)').run(
       id,
       id,
@@ -38,19 +43,20 @@ function fixture() {
     description = 'Synthetic shop',
     amount = -1000,
     priority = 100,
+    evidence: { raw?: Record<string, unknown>; stableSourceId?: string } = {},
   ) => {
     transactionId++;
     db.prepare('INSERT INTO sourceTransactions VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)').run(
       transactionId,
       fileId,
       fileId,
-      `source-${transactionId}`,
+      evidence.stableSourceId ?? `source-${transactionId}`,
       date,
       amount,
       description,
       'activity',
       priority,
-      '{}',
+      JSON.stringify(evidence.raw ?? {}),
     );
   };
   const persistBaseline = () => {
@@ -76,6 +82,86 @@ function fixture() {
     simulateMappedImportOutcomes(db as unknown as ReturnType<typeof getDb>, files, mappings);
   return { db, file, transaction, outcome, persistBaseline };
 }
+
+test('Vanguard dividend overlaps preserve different funds and the existing ledger identity', () => {
+  const f = fixture();
+  try {
+    f.file(1, 'committed', 'activity-export', 'vanguard-activity-csv');
+    f.file(2, 'previewed', 'activity-export', 'vanguard-activity-csv');
+    f.file(3, 'previewed', 'statement', 'vanguard-statement-pdf');
+    const description = 'Dividend: Dividend Received';
+    f.transaction(1, '2026-09-28', description, 725, 110, {
+      raw: { symbol: 'TESTX', settlementDate: '2026-09-29' },
+      stableSourceId: 'z-original',
+    });
+    f.transaction(2, '2026-09-28', description, 725, 110, {
+      raw: { symbol: 'TST', settlementDate: '9/29/2026' },
+      stableSourceId: 'a-new',
+    });
+    f.transaction(3, '2026-09-29', 'TESTX EXAMPLE Dividend - - - - TOTAL MARKET FUND', 725, 55, {
+      raw: { settlement: '09/29' },
+    });
+    f.persistBaseline();
+    const baseline = f.db
+      .query<{ ledgerTransactionId: string }, []>(
+        'SELECT ledgerTransactionId FROM ledgerTransactions',
+      )
+      .get()!;
+    const review = f.outcome([2, 3]);
+    expect(review.canConfirm).toBe(true);
+    expect(review.transactions).toEqual({
+      parsed: 2,
+      new: 1,
+      represented: 1,
+      ambiguous: 0,
+      excludedSummaries: 0,
+    });
+
+    f.db.exec("UPDATE sourceFiles SET status='committed'; UPDATE sourceAccounts SET accountId=1");
+    const ledger = buildLedgerFromSourceFacts(f.db as unknown as ReturnType<typeof getDb>);
+    const bySource = new Map(ledger.provenance?.map((row) => [row.sourceTransactionId, row]));
+    expect(bySource.get(1)).toMatchObject({ ...baseline, selected: true });
+    expect(bySource.get(3)).toMatchObject({ ...baseline, selected: false });
+    expect(bySource.get(2)?.ledgerTransactionId).not.toBe(bySource.get(1)?.ledgerTransactionId);
+  } finally {
+    f.db.close();
+  }
+});
+
+test('a Vanguard statement dividend without a ticker needs a unique same-fund activity match', () => {
+  const f = fixture();
+  try {
+    f.file(1, 'previewed', 'activity-export', 'vanguard-activity-csv');
+    f.file(2, 'previewed', 'statement', 'vanguard-statement-pdf');
+    const raw = {
+      settlementDate: '2026-09-30',
+      investmentName: 'VANGUARD FEDERAL MONEY MARKET INVESTOR CL',
+    };
+    f.transaction(1, '2026-09-30', 'Dividend: Dividend Received', 500, 100, {
+      raw: { ...raw, symbol: 'TESTX' },
+    });
+    f.transaction(
+      2,
+      '2026-09-30',
+      '- VANGUARD FEDERAL MONEY Dividend - - - - MARKET FUND',
+      500,
+      55,
+      {
+        raw: { settlement: '09/30' },
+      },
+    );
+    expect(f.outcome([1, 2]).transactions).toMatchObject({ new: 1, represented: 1, ambiguous: 0 });
+
+    f.transaction(1, '2026-09-30', 'Dividend: Dividend Received', 500, 100, {
+      raw: { ...raw, symbol: 'TST' },
+    });
+    const review = f.outcome([1, 2]);
+    expect(review.canConfirm).toBe(false);
+    expect(review.transactions).toMatchObject({ represented: 0, ambiguous: 3 });
+  } finally {
+    f.db.close();
+  }
+});
 
 test('mapped overlapping windows preserve repeated real occurrences and only add new dates', () => {
   const f = fixture();

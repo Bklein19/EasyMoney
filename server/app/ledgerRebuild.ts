@@ -1,6 +1,7 @@
 import { getDb } from '../database.ts';
 import { hashContent } from '../hash.ts';
 import { readSecurityTrade, securityTradeKey } from './securityTrade';
+import { readVanguardCashDividend } from './vanguardDividendEvidence';
 import { overlapOccurrenceKey, reviewedDistinctOverlap } from './reviewedOverlap';
 import {
   assignLedgerTransactionIdentities,
@@ -8,7 +9,7 @@ import {
   getTransactionOccurrenceSortKey,
 } from './transactionIdentity.ts';
 
-export const LEDGER_REBUILD_POLICY_VERSION = 'structured-security-trades-v3';
+export const LEDGER_REBUILD_POLICY_VERSION = 'vanguard-cash-dividends-v4';
 
 interface SourceTransactionRow {
   id: number;
@@ -22,6 +23,7 @@ interface SourceTransactionRow {
   sourceRole: string | null;
   priority: number | null;
   sourceType: string | null;
+  parserName: string | null;
   rawJson: string | null;
   accountId: number;
   accountType: string | null;
@@ -233,6 +235,7 @@ export function buildLedgerFromSourceFacts(
       st.priority,
       sf.sourceType,
       st.rawJson,
+      sf.parserName,
       sa.accountId,
       a.type AS accountType,
       sf.importFileId,
@@ -256,6 +259,10 @@ export function buildLedgerFromSourceFacts(
     const date = securityTrade?.tradeDate ?? row.date;
     const amount = dollarsFromCents(row.amountCents);
     const description = row.description || '';
+    const cashDividend =
+      row.amountCents > 0 && (row.sourceRole ?? 'activity') === 'activity'
+        ? readVanguardCashDividend(row.parserName, description, normalizeDate(row.date), raw)
+        : null;
     const merchant = typeof raw.merchant === 'string' ? raw.merchant : description;
     const originalDescription =
       typeof raw.originalDescription === 'string' ? raw.originalDescription : description;
@@ -281,6 +288,7 @@ export function buildLedgerFromSourceFacts(
       ...row,
       date,
       securityTrade,
+      cashDividend,
       accountId: row.accountId,
       amount,
       description,
@@ -317,23 +325,58 @@ export function buildLedgerFromSourceFacts(
     }));
   // Count occurrences in ORIGINAL documents before reconciling parser IDs.
   // Otherwise shared IDs can redistribute rows across files and shrink maxima.
-  const dedupedTransactionInputs = transactionInputs.filter((row) => !isStatementSummary(row));
+  const dividendFundKey = (row: (typeof transactionInputs)[number]) => {
+    const name = row.cashDividend?.fundName;
+    const settlement = row.cashDividend?.settlementDate;
+    if (!name || !settlement) return null;
+    // Vanguard uses these two names for the same settlement fund across formats.
+    const fundName = normalizeText(name).replace(
+      /^vanguard federal money market (?:fund|investor cl(?:ass)?)$/,
+      'vanguard federal money market',
+    );
+    return JSON.stringify([row.accountId, row.amountCents, settlement, fundName]);
+  };
+  const symbolsByFund = new Map<string, Set<string>>();
+  for (const row of transactionInputs) {
+    if (row.sourceType !== 'activity-export' || !row.cashDividend?.symbol) continue;
+    const key = dividendFundKey(row);
+    if (!key) continue;
+    const symbols = symbolsByFund.get(key) ?? new Set<string>();
+    symbols.add(row.cashDividend.symbol);
+    symbolsByFund.set(key, symbols);
+  }
+  const dedupedTransactionInputs = transactionInputs
+    .filter((row) => !isStatementSummary(row))
+    .map((row) => {
+      const cashDividend = row.cashDividend;
+      // Some statements print '-' instead of a symbol. Link that row only when a
+      // matching activity export identifies exactly one symbol for the fund name.
+      if (cashDividend && !cashDividend.symbol && row.sourceType === 'statement') {
+        const symbols = symbolsByFund.get(dividendFundKey(row) ?? '');
+        if (symbols?.size === 1) cashDividend.symbol = [...symbols][0]!;
+      }
+      const dividendKey =
+        cashDividend?.symbol && cashDividend.settlementDate
+          ? JSON.stringify(['dividend', cashDividend.symbol, cashDividend.settlementDate])
+          : null;
+      return { ...row, dividendKey };
+    });
 
   const activityExportGroups = new Map<string, typeof dedupedTransactionInputs>();
   const retainedTransactionInputs = new Set(dedupedTransactionInputs);
   const economicKey = (row: (typeof dedupedTransactionInputs)[number]) =>
     JSON.stringify([
       row.accountId,
-      normalizeDate(row.date),
+      row.dividendKey ? row.cashDividend?.settlementDate : normalizeDate(row.date),
       row.amountCents,
-      row.securityTrade ? securityTradeKey(row.securityTrade) : null,
+      row.dividendKey ?? (row.securityTrade ? securityTradeKey(row.securityTrade) : null),
     ]);
   const reconciledEconomicKeys = new Set<string>();
   reconcileEconomicDocuments();
   for (const transaction of retainedTransactionInputs) {
     if (!['activity-export', 'statement'].includes(transaction.sourceType || '')) continue;
     if (reconciledEconomicKeys.has(economicKey(transaction))) continue;
-    const key = `${transaction.sourceType}\0${transaction.securityTrade ? economicKey(transaction) : getLedgerTransactionBaseKey(transaction)}`;
+    const key = `${transaction.sourceType}\0${transaction.securityTrade || transaction.dividendKey ? economicKey(transaction) : getLedgerTransactionBaseKey(transaction)}`;
     const group = activityExportGroups.get(key);
     if (group) {
       group.push(transaction);
@@ -384,7 +427,7 @@ export function buildLedgerFromSourceFacts(
 
   // Legacy parser moneyIds can be hashes, not authoritative bank IDs. They
   // must never collapse multiple occurrences retained from the same document.
-  const sourceIdentityGroups = new Map<string, Map<number, typeof transactionInputs>>();
+  const sourceIdentityGroups = new Map<string, Map<number, typeof dedupedTransactionInputs>>();
   // Document activity already has occurrence-aware matching above. Exclude it
   // before sorting so normal imports do not pay for unused occurrence keys.
   const sourceIdentityInputs = [...retainedTransactionInputs]
@@ -396,7 +439,8 @@ export function buildLedgerFromSourceFacts(
     );
   for (const transaction of sourceIdentityInputs) {
     const identity = sourceIdentityKey(transaction);
-    const files = sourceIdentityGroups.get(identity) ?? new Map<number, typeof transactionInputs>();
+    const files =
+      sourceIdentityGroups.get(identity) ?? new Map<number, typeof dedupedTransactionInputs>();
     sourceIdentityGroups.set(identity, files);
     const rows = files.get(transaction.sourceFileId) ?? [];
     files.set(transaction.sourceFileId, rows);
@@ -430,7 +474,8 @@ export function buildLedgerFromSourceFacts(
     for (const row of retainedTransactionInputs) {
       if (
         row.sourceRole !== 'activity' ||
-        !['activity-export', 'statement'].includes(row.sourceType || '')
+        !['activity-export', 'statement'].includes(row.sourceType || '') ||
+        (row.cashDividend && !row.dividendKey)
       )
         continue;
       const key = economicKey(row);
@@ -473,7 +518,9 @@ export function buildLedgerFromSourceFacts(
               representative: match.id,
               reason: row.securityTrade
                 ? 'Same account, amount, security, quantity, action, trade date and settlement date; matched one-to-one by document occurrence.'
-                : 'Same account, date and amount across statement/export documents; matched one-to-one by document occurrence, with higher-priority source wording retained.',
+                : row.dividendKey
+                  ? 'Same account, cash dividend amount, fund symbol and settlement date; matched one-to-one by document occurrence.'
+                  : 'Same account, date and amount across statement/export documents; matched one-to-one by document occurrence, with higher-priority source wording retained.',
             });
             retainedTransactionInputs.delete(row);
           } else {
@@ -497,7 +544,7 @@ export function buildLedgerFromSourceFacts(
     if (reconciledEconomicKeys.has(economicKey(transaction))) continue;
     // Explicit trade evidence must not fall back to generic description/date
     // matching and accidentally reconcile a different security or quantity.
-    if (transaction.securityTrade) continue;
+    if (transaction.securityTrade || transaction.cashDividend) continue;
     const crossSourceIdentity =
       typeof transaction.raw.crossSourceIdentity === 'string'
         ? transaction.raw.crossSourceIdentity.trim()
@@ -591,7 +638,7 @@ export function buildLedgerFromSourceFacts(
   }
 
   const ambiguities: NonNullable<RebuiltLedger['ambiguities']> = [];
-  const amountGroups = new Map<string, typeof transactionInputs>();
+  const amountGroups = new Map<string, typeof dedupedTransactionInputs>();
   for (const row of retainedTransactionInputs) {
     if (
       row.sourceRole !== 'activity' ||
@@ -611,6 +658,20 @@ export function buildLedgerFromSourceFacts(
           dateDistanceInDays(candidate.date, row.date) > 3
         )
           return false;
+        if (row.cashDividend || candidate.cashDividend) {
+          const left = row.cashDividend;
+          const right = candidate.cashDividend;
+          if (
+            row.securityTrade ||
+            candidate.securityTrade ||
+            (row.dividendKey && candidate.dividendKey) ||
+            (left?.symbol && right?.symbol && left.symbol !== right.symbol) ||
+            (left?.settlementDate &&
+              right?.settlementDate &&
+              left.settlementDate !== right.settlementDate)
+          )
+            return false;
+        }
         if (
           row.securityTrade &&
           candidate.securityTrade &&
@@ -621,7 +682,8 @@ export function buildLedgerFromSourceFacts(
         // policy above, not additional unresolved pairs.
         const warning =
           normalizeDate(row.date) !== normalizeDate(candidate.date) ||
-          Boolean(row.securityTrade) !== Boolean(candidate.securityTrade);
+          Boolean(row.securityTrade) !== Boolean(candidate.securityTrade) ||
+          Boolean(row.cashDividend || candidate.cashDividend);
         return (
           warning &&
           !reviewedDistinctOverlap(
@@ -643,7 +705,16 @@ export function buildLedgerFromSourceFacts(
     }
   }
 
-  const assigned = assignLedgerTransactionIdentities([...retainedTransactionInputs]);
+  const assigned = assignLedgerTransactionIdentities([...retainedTransactionInputs], (group) => {
+    // These dividends can share the old description-based identity. Keep
+    // earlier imports ahead of a newly separated dividend so notes stay with
+    // the original occurrence. Ties within an original use the existing order.
+    if (
+      group.every((row) => row.dividendKey) &&
+      new Set(group.map((row) => row.dividendKey)).size > 1
+    )
+      return (a, b) => a.sourceFileId - b.sourceFileId;
+  });
   const ledgerIdsBySource = new Map(
     assigned.map((item) => [item.transaction.id, item.ledgerTransactionId]),
   );

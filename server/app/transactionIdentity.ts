@@ -91,6 +91,7 @@ export function getTransactionOccurrenceSortKey(transaction: TransactionIdentity
 
 export function assignLedgerTransactionIdentities<T extends TransactionIdentityInput>(
   transactions: T[],
+  occurrenceOrder?: (group: readonly T[]) => ((a: T, b: T) => number) | undefined,
 ) {
   const groups = new Map<string, T[]>();
   for (const transaction of transactions) {
@@ -105,9 +106,12 @@ export function assignLedgerTransactionIdentities<T extends TransactionIdentityI
 
   const assigned = new Map<T, { occurrenceIndex: number; ledgerTransactionId: string }>();
   for (const group of groups.values()) {
+    const compare = occurrenceOrder?.(group);
     [...group]
-      .sort((a, b) =>
-        getTransactionOccurrenceSortKey(a).localeCompare(getTransactionOccurrenceSortKey(b)),
+      .sort(
+        (a, b) =>
+          (compare?.(a, b) ?? 0) ||
+          getTransactionOccurrenceSortKey(a).localeCompare(getTransactionOccurrenceSortKey(b)),
       )
       .forEach((transaction, occurrenceIndex) => {
         assigned.set(transaction, {
