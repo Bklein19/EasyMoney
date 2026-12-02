@@ -23,10 +23,11 @@ script or a fixed account list.
 
 ## Current Connector Contract
 
-Transport maturity: **direct HTTP after authentication**. Account discovery,
-credit-card export metadata, activity, statement indexes, and PDFs use the shared
-authenticated HTTP request context. The data flow makes no page navigations,
-rendered DOM reads, control selections, clicks, or download-event captures.
+Account discovery prefers direct HTTP and can fall back to the signed-in
+overview when the response omits account links. If the authenticated tab still
+uses the sign-in URL, read the overview already in the tab. Credit-card export
+metadata, activity, statement indexes, and PDFs use the shared authenticated
+HTTP request context.
 
 - Fetch the authenticated overview URL and parse its server-rendered account
   links with Bun's HTML parser. Resolve relative links and decode HTML entities
@@ -39,8 +40,9 @@ rendered DOM reads, control selections, clicks, or download-event captures.
 - Send deposit exports as multipart POSTs, statement indexes as JSON POSTs, and
   card CSV/PDF requests as GETs. The shared HTTP context retains session cookies
   and handles redirect/cookie transitions while the owning Chrome stays alive.
-- Browser interaction remains only for user login/MFA and authentication-state
-  checks. Browser-hosted HTTP is unnecessary for the verified endpoints.
+- The connector can wait for account links in the already-open overview without
+  another navigation. Browser-hosted HTTP is unnecessary for the verified
+  download endpoints.
 
 - Plans active Bank of America checking, savings, deposit, and credit-card
   accounts from ledger coverage.
