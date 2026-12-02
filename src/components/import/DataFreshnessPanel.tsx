@@ -1089,12 +1089,13 @@ export default function DataFreshnessPanel({ onImportComplete }: DataFreshnessPa
   const needsAttention = (account: FreshnessAccount) => account.needsUpdate;
   const dueAccounts = accounts.filter(needsAttention);
   const visibleAccounts = showAll || focusedAccountId ? accounts : dueAccounts;
-  const targetBusy = (target: SyncTarget) =>
-    activeJobs.some(
+  const pendingJobForTarget = (target: SyncTarget) =>
+    activeJobs.find(
       (job) =>
         job.institutionId === target.institutionId &&
         (!job.connectionId || !target.connectionId || job.connectionId === target.connectionId),
     );
+  const targetBusy = (target: SyncTarget) => Boolean(pendingJobForTarget(target));
   const dueTargets = targets.filter((target) =>
     target.accountIds?.some((id) => dueAccounts.some((account) => account.accountId === id)),
   );
@@ -1220,41 +1221,54 @@ export default function DataFreshnessPanel({ onImportComplete }: DataFreshnessPa
               visibleAccounts.some((account) => account.accountId === id),
             ),
           )
-          .map((target) => (
-            <div className="connection-group" key={target.id}>
-              <div className="connection-group__accounts">
-                {visibleAccounts
-                  .filter((account) => target.accountIds?.includes(account.accountId))
-                  .map((account) => (
-                    <div className="connection-account" key={account.accountId}>
-                      <span className="connection-account__identity">
-                        <strong>{account.accountName}</strong>
-                        <span className="connection-account__metadata">
-                          {[
-                            account.institution,
-                            accountMetadata.find((item) => item.id === account.accountId)
-                              ?.accountHolder,
-                          ]
-                            .filter(Boolean)
-                            .join(' · ')}
+          .map((target) => {
+            const job = pendingJobForTarget(target);
+            return (
+              <div className="connection-group" key={target.id}>
+                <div className="connection-group__accounts">
+                  {visibleAccounts
+                    .filter((account) => target.accountIds?.includes(account.accountId))
+                    .map((account) => (
+                      <div className="connection-account" key={account.accountId}>
+                        <span className="connection-account__identity">
+                          <strong>{account.accountName}</strong>
+                          <span className="connection-account__metadata">
+                            {[
+                              account.institution,
+                              accountMetadata.find((item) => item.id === account.accountId)
+                                ?.accountHolder,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </span>
                         </span>
-                      </span>
-                      <span className={needsAttention(account) ? 'connection-account__reason' : ''}>
-                        {reason(account)}
-                      </span>
-                    </div>
-                  ))}
+                        <span
+                          className={needsAttention(account) ? 'connection-account__reason' : ''}
+                        >
+                          {reason(account)}
+                        </span>
+                      </div>
+                    ))}
+                </div>
+                {job ? (
+                  <span className="connection-group__status">
+                    {job.status === 'awaiting-confirmation'
+                      ? 'Awaiting review'
+                      : 'Update in progress'}
+                  </span>
+                ) : (
+                  <button
+                    className="btn btn-secondary btn--sm"
+                    aria-label={`Update ${target.label}`}
+                    disabled={starting}
+                    onClick={() => void startTargets([target], 'current')}
+                  >
+                    Update
+                  </button>
+                )}
               </div>
-              <button
-                className="btn btn-secondary btn--sm"
-                aria-label={`Update ${target.label}`}
-                disabled={starting || targetBusy(target)}
-                onClick={() => void startTargets([target], 'current')}
-              >
-                {targetBusy(target) ? 'Update in progress' : 'Update'}
-              </button>
-            </div>
-          ))}
+            );
+          })}
         {visibleAccounts
           .filter(
             (account) => !targets.some((target) => target.accountIds?.includes(account.accountId)),
