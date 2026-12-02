@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router';
 import { AlertTriangle, ChevronDown, History, LoaderCircle, RefreshCw, X } from 'lucide-react';
 import type { SyncJob } from '../../../server/app/dataSync/jobs.ts';
@@ -1257,6 +1257,49 @@ export default function DataFreshnessPanel({ onImportComplete }: DataFreshnessPa
           />
         </div>
       </div>
+      <BankSignInSettings />
     </section>
+  );
+}
+
+function BankSignInSettings() {
+  const setting = trpc.dataSync.sharedBankLogin.queryOptions();
+  const enabled = useQuery(setting);
+  const update = useMutation(
+    trpc.dataSync.setSharedBankLogin.mutationOptions({
+      onSuccess: (value) => queryClient.setQueryData(setting.queryKey, value),
+    }),
+  );
+  const setup = useMutation(trpc.dataSync.openPasswordManagerSetup.mutationOptions());
+  const error = enabled.error ?? update.error ?? setup.error;
+
+  return (
+    <details className="connection-run connection-run__review">
+      <summary>1Password for bank sign-in</summary>
+      <p>
+        Install 1Password and connect it to your desktop app in the Chrome setup window. Turn on{' '}
+        <strong>Allow in Incognito</strong> in its extension settings, then close the window.
+      </p>
+      <button
+        type="button"
+        className="btn btn-secondary btn--sm"
+        disabled={setup.isPending}
+        onClick={() => setup.mutate()}
+      >
+        {setup.isPending ? 'Setup open in Chrome' : 'Open 1Password setup'}
+      </button>
+      <p>
+        <label>
+          <input
+            type="checkbox"
+            checked={enabled.data === true}
+            disabled={enabled.isPending || update.isPending || setup.isPending}
+            onChange={(event) => update.mutate(event.currentTarget.checked)}
+          />{' '}
+          Use this browser for bank sign-ins
+        </label>
+      </p>
+      {error && <p role="alert">{error.message}</p>}
+    </details>
   );
 }

@@ -1,27 +1,24 @@
 # Bank login with password managers and passkeys
 
-EasyMoney opens installed Google Chrome with a separate persistent profile for
-each bank connection. Users complete sign-in, MFA, and passkey approval there;
-the connector resumes authenticated downloads afterward. EasyMoney retains bank
-session state in that connection's private profile. It does not read the
-1Password vault or implement its own passkey authenticator.
+EasyMoney opens Google Chrome for sign-in, MFA, and passkey approval. After
+approval, the connector resumes its downloads.
 
 ## 1Password
 
-The shared browser launcher allows extensions installed by the user in the bank
-connection's Chrome profile. Playwright normally adds `--disable-extensions`;
-EasyMoney excludes that default, as well as `--enable-automation`, which suppresses
-Chrome's password-saving UI.
+On **Import**, open **1Password for bank sign-in**, then click **Open 1Password
+setup**. In that Chrome window:
 
-An extension installed in everyday Chrome is not automatically installed in these
-separate profiles. During a bank's interactive sign-in, install the official
-1Password Chrome Web Store extension in that browser profile and connect it to
-the 1Password desktop app. This setup is per connection profile. EasyMoney does
-not install extensions, unlock 1Password, or copy vault data between profiles.
+1. Install the official 1Password extension and connect it to your desktop app.
+2. Open **Extensions → Manage Extensions → 1Password → Details** and turn on
+   **Allow in Incognito**.
+3. Close the setup window and enable **Use this browser for bank sign-ins** in
+   EasyMoney.
 
-Use 1Password's normal passkey prompt when the bank supports passkeys. Extension
-installation and actual passkey authentication require user verification; allowing
-extensions at launch alone does not establish that a bank login works.
+EasyMoney uses the same dedicated Chrome profile for extensions across interactive
+sign-ins. Each connection gets its own private window and its own saved session,
+including separate connections to the same bank. Interactive runs take turns using
+the shared profile. You can switch back to per-connection browsers with the same
+setting.
 
 ## Apple Passwords
 
@@ -35,14 +32,13 @@ test. Native availability and successful bank authentication are separate checks
 
 ## Session behavior
 
-An existing bank session can be reused headlessly. When a new passkey or biometric
-approval is required, the run must use its existing headed-authentication recovery
-path. Passkeys do not remove the need for user verification when the bank requests
-it. Preserve the connection profile and shared browser ownership throughout login.
+An existing bank session can be reused headlessly from its connection profile.
+When a new passkey or biometric approval is required, the run uses its existing
+interactive authentication path. The bank may ask you to sign in again the first
+time you use the shared browser.
 
 ## References
 
 - [1Password passkey support](https://support.1password.com/save-use-passkeys/)
 - [Chrome and iCloud Keychain](https://developer.chrome.com/blog/passkeys-on-icloud-keychain/)
-- [Playwright extension support and sideloading limitations](https://playwright.dev/docs/chrome-extensions)
-- [Chrome disables password-saving UI with enable-automation](https://chromium.googlesource.com/chromium/src/+/main/chrome/browser/password_manager/chrome_password_manager_client.cc)
+- [Chrome extension settings](https://support.google.com/chrome/answer/2664769)

@@ -619,10 +619,11 @@ describe('Playwright session helper', () => {
     );
   });
 
-  test('uses a fresh transient profile for the cached-auth probe and the canonical profile for fallback', async () => {
+  test('uses the shared login browser only for headed fallback and keeps authentication per connection', async () => {
     const root = await mkdtemp(join(tmpdir(), 'easymoney-playwright-profile-split-'));
     temporaryDirectories.push(root);
     const canonicalProfilePath = join(root, 'profiles', 'tiaa-catchup');
+    const sharedLoginProfilePath = join(root, 'profiles', 'shared-bank-login');
     const transientRoot = join(root, 'transient');
     await mkdir(canonicalProfilePath, { recursive: true });
     await writeFile(
@@ -635,6 +636,7 @@ describe('Playwright session helper', () => {
       profilePath: string;
       authenticationProfilePath: string;
       interactiveLeaseProfilePath: string;
+      sharedLoginProfilePath?: string;
       forceStartUrl: boolean;
     }> = [];
     let transientProfilePath = '';
@@ -647,6 +649,7 @@ describe('Playwright session helper', () => {
         profilePath: sessionOptions.profilePath ?? '',
         authenticationProfilePath: sessionOptions.authenticationProfilePath ?? '',
         interactiveLeaseProfilePath: sessionOptions.interactiveLeaseProfilePath ?? '',
+        sharedLoginProfilePath: sessionOptions.sharedLoginProfilePath,
         forceStartUrl: sessionOptions.forceStartUrl ?? false,
       });
       const context = new EventEmitter();
@@ -678,6 +681,7 @@ describe('Playwright session helper', () => {
         name: 'tiaa-catchup',
         startUrl: 'https://example.test/start',
         profilePath: canonicalProfilePath,
+        sharedLoginProfilePath,
       },
       `async page => JSON.stringify({ status: page.headlessProbe ? 'login-required' : 'complete' })`,
       {
@@ -700,6 +704,7 @@ describe('Playwright session helper', () => {
         profilePath: transientProfilePath,
         authenticationProfilePath: canonicalProfilePath,
         interactiveLeaseProfilePath: canonicalProfilePath,
+        sharedLoginProfilePath: undefined,
         forceStartUrl: false,
       },
       {
@@ -707,6 +712,7 @@ describe('Playwright session helper', () => {
         profilePath: canonicalProfilePath,
         authenticationProfilePath: canonicalProfilePath,
         interactiveLeaseProfilePath: canonicalProfilePath,
+        sharedLoginProfilePath,
         forceStartUrl: true,
       },
     ]);

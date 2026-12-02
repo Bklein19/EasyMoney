@@ -59,6 +59,7 @@ type SessionOptions = {
   profilePath?: string;
   authenticationProfilePath?: string;
   interactiveLeaseProfilePath?: string;
+  sharedLoginProfilePath?: string;
   forceStartUrl?: boolean;
   persistAuthentication?: boolean;
   browserLaunchTimeoutMs?: number;
@@ -114,6 +115,77 @@ export function playwrightProfilePath(
 
 export function playwrightAuthStatePath(profilePath: string): string {
   return resolve(profilePath, '.easymoney-auth-state.json');
+}
+
+function sharedBankLoginProfilePath(): string {
+  return playwrightProfilePath('shared-bank-login');
+}
+
+export async function sharedBankLoginEnabled(): Promise<boolean> {
+  return fileExists(join(sharedBankLoginProfilePath(), '.easymoney-shared-login'));
+}
+
+export async function setSharedBankLoginEnabled(enabled: boolean): Promise<boolean> {
+  const profilePath = sharedBankLoginProfilePath();
+  const preferencePath = join(profilePath, '.easymoney-shared-login');
+  if (enabled) {
+    await mkdir(profilePath, { recursive: true, mode: 0o700 });
+    await replacePrivateJson(preferencePath, true);
+  } else {
+    await rm(preferencePath, { force: true });
+  }
+  return enabled;
+}
+
+export async function openPasswordManagerSetup(): Promise<void> {
+  const profilePath = sharedBankLoginProfilePath();
+  await mkdir(profilePath, { recursive: true, mode: 0o700 });
+  let shown = false;
+  await withPlaywrightPage(
+    {
+      name: '1Password setup',
+      startUrl:
+        'https://chromewebstore.google.com/detail/1password-password-manager/aeblfdkhhhdcdjpifhhbdiojplfjncoa',
+      profilePath,
+      persistAuthentication: false,
+      forceStartUrl: true,
+    },
+    async (page, context) => {
+      shown = true;
+      // Users may close the store tab while working in a 1Password welcome tab.
+      let finish: () => void = () => {};
+      const closeWhenDone = () => {
+        if (context.pages().every((candidate) => candidate.isClosed())) finish();
+      };
+      const done = new Promise<void>((resolveDone) => {
+        finish = resolveDone;
+        context.on('close', finish);
+        for (const tab of context.pages()) tab.on('close', closeWhenDone);
+      });
+      const observeTab = (tab: Page) => tab.on('close', closeWhenDone);
+      context.on('page', observeTab);
+      try {
+        if (page.isClosed()) closeWhenDone();
+        await done;
+      } finally {
+        context.off('page', observeTab);
+        context.off('close', finish);
+        for (const tab of context.pages()) tab.off('close', closeWhenDone);
+      }
+    },
+  ).catch((error: unknown) => {
+    // Quitting Chrome can reach the browser watchdog before the final tab event.
+    if (
+      !shown ||
+      (!isClosedContextError(error) &&
+        !(
+          error instanceof Error &&
+          error.message === 'Browser closed before the institution sync completed'
+        ))
+    ) {
+      throw error;
+    }
+  });
 }
 
 export function playwrightSessionStoragePath(profilePath: string): string {
@@ -805,7 +877,34 @@ export async function withPlaywrightPage<T>(
         sessionName: options.name,
         onWait: options.onInteractiveBrowserWait,
       },
-      () => launchPlaywrightPage({ ...options, profilePath, authenticationProfilePath }, operation),
+      async () => {
+        if (options.sharedLoginProfilePath) {
+          const sharedProfilePath = resolve(options.sharedLoginProfilePath);
+          if (
+            sharedProfilePath === interactiveLeaseProfilePath ||
+            sharedProfilePath === authenticationProfilePath
+          ) {
+            throw new Error('The shared Chrome profile must be separate from the bank connection');
+          }
+          return withInteractiveBrowserLease(
+            {
+              profilePath: sharedProfilePath,
+              sessionName: options.name,
+              onWait: options.onInteractiveBrowserWait,
+            },
+            () =>
+              launchPlaywrightPage(
+                { ...options, profilePath: sharedProfilePath, authenticationProfilePath },
+                operation,
+                true,
+              ),
+          );
+        }
+        return launchPlaywrightPage(
+          { ...options, profilePath, authenticationProfilePath },
+          operation,
+        );
+      },
     );
   }
 
@@ -860,6 +959,7 @@ export async function launchPersistentContextWithDeadline(
 async function launchPlaywrightPage<T>(
   options: SessionOptions & { profilePath: string; authenticationProfilePath: string },
   operation: (page: Page, context: BrowserContext) => Promise<T>,
+  isolateBankSession = false,
 ): Promise<T> {
   const profilePath = options.profilePath;
   const authenticationProfilePath = options.authenticationProfilePath;
@@ -870,9 +970,9 @@ async function launchPlaywrightPage<T>(
   const hasSavedAuthentication =
     persistAuthentication && (await fileExists(playwrightAuthStatePath(authenticationProfilePath)));
 
-  let context: BrowserContext;
+  let persistentContext: BrowserContext;
   try {
-    context = await launchPersistentContextWithDeadline(
+    persistentContext = await launchPersistentContextWithDeadline(
       () =>
         chromium.launchPersistentContext(profilePath, {
           channel: 'chrome',
@@ -901,7 +1001,19 @@ async function launchPlaywrightPage<T>(
   }
 
   try {
-    return await runWhilePersistentBrowserOpen(context, profilePath, async () => {
+    return await runWhilePersistentBrowserOpen(persistentContext, profilePath, async () => {
+      // The regular profile hosts the extension. Each bank opens in a new
+      // off-the-record context, including connections to the same institution.
+      let context = persistentContext;
+      if (isolateBankSession) {
+        const browser = persistentContext.browser();
+        if (!browser) throw new Error('Chrome could not open the private bank sign-in window');
+        context = await settleBeforeBrowserDeadline(
+          browser.newContext({ ...contextOptions, acceptDownloads: true }),
+          browserLaunchTimeoutMs,
+          'Timed out opening the private bank sign-in window',
+        );
+      }
       if (hasSavedAuthentication)
         await restoreBrowserAuthentication(context, authenticationProfilePath);
       const page = await institutionStartPage(
@@ -929,10 +1041,15 @@ async function launchPlaywrightPage<T>(
           onDiagnostic: options.onInteractiveBrowserWait,
         });
       }
+      if (isolateBankSession) {
+        for (const tab of persistentContext.pages()) {
+          if (tab.url() === 'about:blank') await tab.close().catch(() => {});
+        }
+      }
       return operation(page, context);
     });
   } finally {
-    const closed = await closeBrowserContext(context);
+    const closed = await closeBrowserContext(persistentContext);
     if (!closed)
       console.warn(`Timed out closing the ${options.name} browser context after Chrome exited.`);
   }
@@ -1701,13 +1818,22 @@ export async function runInstitutionBrowserProgram<T extends Record<string, unkn
     allowInteractiveAuthentication: boolean,
     browserProfilePath = canonicalProfilePath,
     forceStartUrl = false,
-  ) =>
-    runWithPlaywrightPage(
+  ) => {
+    const useSharedLogin =
+      !headless &&
+      allowInteractiveAuthentication &&
+      options.allowInteractiveAuthentication !== false;
+    const sharedLoginProfilePath = useSharedLogin
+      ? (session.sharedLoginProfilePath ??
+        ((await sharedBankLoginEnabled()) ? sharedBankLoginProfilePath() : undefined))
+      : undefined;
+    return runWithPlaywrightPage(
       {
         ...session,
         profilePath: browserProfilePath,
         authenticationProfilePath: canonicalProfilePath,
         interactiveLeaseProfilePath: canonicalProfilePath,
+        sharedLoginProfilePath,
         forceStartUrl,
         onInteractiveBrowserWait: reportProgress,
         contextOptions: {
@@ -1781,6 +1907,7 @@ export async function runInstitutionBrowserProgram<T extends Record<string, unkn
         return result;
       },
     );
+  };
 
   if (session.persistAuthentication === false) {
     return runWithTransientBrowserProfile((profilePath) =>

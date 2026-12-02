@@ -2,6 +2,11 @@ import { initTRPC } from '@trpc/server';
 import { databaseBackupStatus } from '../database.ts';
 import { createBackup, inspectBackup, listBackups, restoreBackup } from './backups.ts';
 import { hasActiveSyncJobs } from './dataSync/jobs.ts';
+import {
+  openPasswordManagerSetup,
+  setSharedBankLoginEnabled,
+  sharedBankLoginEnabled,
+} from './dataSync/browserSession.ts';
 import { hasActiveCategorizationJobs } from './aiCategorization.ts';
 import {
   automaticCategorizationStatus,
@@ -542,6 +547,11 @@ export const appRouter = t.router({
   dataSync: t.router({
     jobs: t.procedure.query(() => listSyncJobs()),
     targets: t.procedure.query(() => listSyncTargets()),
+    sharedBankLogin: t.procedure.query(() => sharedBankLoginEnabled()),
+    setSharedBankLogin: t.procedure
+      .input(z.boolean())
+      .mutation(({ input }) => setSharedBankLoginEnabled(input)),
+    openPasswordManagerSetup: t.procedure.mutation(() => openPasswordManagerSetup()),
 
     start: t.procedure
       .input(
