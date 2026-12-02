@@ -15,7 +15,7 @@ import {
   safeBrowserRequestHeaders,
   type BrowserNativeResponse,
 } from '../browserRequest.ts';
-import type { Download, Page, Request, Response, Route } from 'playwright';
+import type { Download, Frame, Page, Request, Response, Route } from 'playwright';
 
 const LOGIN_URL = 'https://connect.secure.wellsfargo.com/auth/login/present';
 const ACCOUNT_SUMMARY_URL = 'https://connect.secure.wellsfargo.com/accounts/start';
@@ -499,7 +499,7 @@ export function wellsFargoDateFromText(value: string): string | null {
     return `${year}-${numeric[1]!.padStart(2, '0')}-${numeric[2]!.padStart(2, '0')}`;
   }
   const named = value.match(
-    /\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2}),?\s+(20\d{2})\b/i,
+    /\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+(\d{1,2}),?\s+(20\d{2})\b/i,
   );
   const month = named ? monthNumber(named[1]!) : null;
   return named && month ? `${named[3]}-${month}-${named[2]!.padStart(2, '0')}` : null;
@@ -1112,6 +1112,149 @@ type WellsFargoStatementRequestCapture = {
   capturedResponse: BrowserNativeResponse;
 };
 
+function inspectWellsFargoStatementControls(body: HTMLElement, mark: boolean) {
+  const datePattern =
+    /\b(?:20\d{2}-\d{2}-\d{2}|\d{1,2}[/-]\d{1,2}[/-](?:\d{4}|\d{2})|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2},?\s+20\d{2})\b/gi;
+  const statementIdentity = (element: Element) =>
+    [
+      element.getAttribute('class') ?? '',
+      element.getAttribute('data-testid') ?? '',
+      element.getAttribute('id') ?? '',
+    ].join(' ');
+  const visible = (element: Element) => {
+    if (!(element instanceof HTMLElement)) return false;
+    const style = getComputedStyle(element);
+    const box = element.getBoundingClientRect();
+    return (
+      style.display !== 'none' && style.visibility !== 'hidden' && box.width > 0 && box.height > 0
+    );
+  };
+  const results: Array<{ dateTexts: string[]; shape: string; marker?: number }> = [];
+  if (mark) {
+    for (const control of body.querySelectorAll('[data-easymoney-wf-statement]')) {
+      control.removeAttribute('data-easymoney-wf-statement');
+    }
+  }
+  const datesByControl = new Map<Element, string[]>();
+  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+  let node = walker.nextNode();
+  while (node) {
+    const dateTexts = node.nodeValue?.match(datePattern);
+    const origin = node.parentElement;
+    if (dateTexts && origin && visible(origin)) {
+      let container: Element | null = origin;
+      let distance = 0;
+      while (
+        container &&
+        distance <= 6 &&
+        !/statement|document/i.test(statementIdentity(container))
+      ) {
+        container = container.parentElement;
+        distance += 1;
+      }
+      if (container && distance <= 6) {
+        const nearest = origin.closest('a, button, [role="button"], [tabindex="0"]');
+        const controls = [
+          ...container.querySelectorAll('a, button, [role="button"], [tabindex="0"]'),
+        ].filter(
+          (element) =>
+            visible(element) &&
+            !/contact|support|customer service/i.test(element.textContent ?? ''),
+        );
+        const documentControls = controls.filter((element) =>
+          /download|view|statement|document|pdf/i.test(
+            [
+              element.textContent ?? '',
+              element.getAttribute('aria-label') ?? '',
+              element.getAttribute('title') ?? '',
+            ].join(' '),
+          ),
+        );
+        const target =
+          documentControls.length === 1
+            ? documentControls[0]
+            : nearest &&
+                container.contains(nearest) &&
+                visible(nearest) &&
+                !/contact|support|customer service/i.test(nearest.textContent ?? '')
+              ? nearest
+              : controls.length === 1
+                ? controls[0]
+                : null;
+        const observedDates = target && datesByControl.get(target);
+        if (observedDates) {
+          observedDates.push(...dateTexts);
+        } else if (target) {
+          datesByControl.set(target, dateTexts);
+          const classShape = (element: Element) =>
+            [...element.classList]
+              .filter((value) => /^[A-Za-z_-]{1,40}$/.test(value))
+              .slice(0, 4)
+              .join('.') || 'none';
+          const inputTypes = [...container.querySelectorAll('input')].map(
+            (input) => input.type || 'text',
+          );
+          const ownPropertyNames = Object.getOwnPropertyNames(target);
+          const frameworkPropsKey = ownPropertyNames.find(
+            (name) => name.startsWith('__reactProps$') || name.startsWith('__vueParentComponent'),
+          );
+          const frameworkProps = frameworkPropsKey
+            ? (target as unknown as Record<string, unknown>)[frameworkPropsKey]
+            : undefined;
+          const frameworkRecord =
+            frameworkProps && typeof frameworkProps === 'object'
+              ? (frameworkProps as Record<string, unknown>)
+              : undefined;
+          const targetStyle = getComputedStyle(target);
+          const targetBox = target.getBoundingClientRect();
+          if (mark) target.setAttribute('data-easymoney-wf-statement', String(results.length));
+          results.push({
+            dateTexts,
+            ...(mark ? { marker: results.length } : {}),
+            shape: [
+              `target=${target.tagName.toLowerCase()}`,
+              `role=${target.getAttribute('role') ?? 'none'}`,
+              `href=${target.hasAttribute('href')}`,
+              `tabindex=${target.hasAttribute('tabindex')}`,
+              `attrs=${target.getAttributeNames().sort().slice(0, 8).join('.') || 'none'}`,
+              `classes=${classShape(target)}`,
+              `container=${container.tagName.toLowerCase()}.${classShape(container)}`,
+              `distance=${distance}`,
+              `controls=${controls.length}`,
+              `inputs=${inputTypes.length}`,
+              `checkboxes=${inputTypes.filter((value) => value === 'checkbox').length}`,
+              `radios=${inputTypes.filter((value) => value === 'radio').length}`,
+              `native-click=${target instanceof HTMLElement && typeof target.onclick === 'function'}`,
+              `framework-click=${typeof frameworkRecord?.onClick === 'function'}`,
+              `framework-keydown=${typeof frameworkRecord?.onKeyDown === 'function'}`,
+              `pointer=${targetStyle.pointerEvents}`,
+              `cursor=${targetStyle.cursor}`,
+              `box=${targetBox.width > 0 && targetBox.height > 0}`,
+            ].join(':'),
+          });
+        }
+      }
+    }
+    node = walker.nextNode();
+  }
+  return results;
+}
+
+function uniqueWellsFargoStatementDate(dateTexts: string[]): string | undefined {
+  const dates = new Set(dateTexts.map(wellsFargoDateFromText));
+  return dates.size === 1 ? ([...dates][0] ?? undefined) : undefined;
+}
+
+export async function locateWellsFargoStatementControls(frame: Frame, statementDate: string) {
+  const controls = await frame.locator('body').evaluate(inspectWellsFargoStatementControls, true);
+  return controls.flatMap((control) =>
+    control.marker !== undefined &&
+    uniqueWellsFargoStatementDate(control.dateTexts) === statementDate
+      ? [frame.locator(`[data-easymoney-wf-statement="${control.marker}"]`)]
+      : [],
+  );
+}
+
 async function captureWellsFargoStatementRequest(
   page: Page,
   statementDate: string,
@@ -1417,11 +1560,6 @@ async function captureWellsFargoStatementRequest(
   await context.route('**/edocs/documents/retrieve/**', routeHandler);
   let timeout: ReturnType<typeof setTimeout> | undefined;
   const click = (async () => {
-    const dateVariants = wellsFargoStatementDateTextVariants(statementDate);
-    const datePattern = new RegExp(
-      dateVariants.map((variant) => variant.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'),
-      'i',
-    );
     const resolutionDeadline = Date.now() + 5_000;
     let lastMatchingControlCount = 0;
     while (Date.now() < resolutionDeadline) {
@@ -1447,13 +1585,12 @@ async function captureWellsFargoStatementRequest(
               matchingControlSets.push(links.nth(index));
               matchingControlCount += 1;
             }
-          } else {
-            const controls = frame
-              .locator('a[role="link"][tabindex]')
-              .filter({ hasText: datePattern });
-            const count = await controls.count().catch(() => 0);
-            if (count > 0) matchingControlSets.push(controls);
-            matchingControlCount += count;
+          } else if (URL.canParse(frame.url()) && new URL(frame.url()).origin === pageOrigin) {
+            const controls = await locateWellsFargoStatementControls(frame, statementDate).catch(
+              () => [],
+            );
+            matchingControlSets.push(...controls);
+            matchingControlCount += controls.length;
           }
         }
       }
@@ -1465,9 +1602,7 @@ async function captureWellsFargoStatementRequest(
       }
       if (matchingControlCount === 1 && matchingControlSets.length === 1) {
         const clicked = await matchingControlSets[0]!
-          .first()
           .click({
-            force: true,
             noWaitAfter: true,
             timeout: 1_000,
           })
@@ -1805,6 +1940,7 @@ async function discoverWellsFargoStatements(
     await applyControls.first().click();
   }
   const deadline = Date.now() + 30_000;
+  const pageOrigin = asWellsFargoUrl(page.url()).origin;
   let candidates: Array<{ value: string; destination: string }> = [];
   let statementControls: Array<{ date: string; shape: string }> = [];
   let stableFingerprint = '';
@@ -1836,132 +1972,13 @@ async function discoverWellsFargoStatements(
             return destination ? [{ ...candidate, destination }] : [];
           }),
         );
+        if (!URL.canParse(frame.url()) || new URL(frame.url()).origin !== pageOrigin) continue;
         const markedControls = await frame
           .locator('body')
-          .evaluate((body) => {
-            const datePattern =
-              /\b(?:20\d{2}-\d{2}-\d{2}|\d{1,2}[/-]\d{1,2}[/-](?:\d{2}|\d{4})|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2},?\s+20\d{2})\b/i;
-            const statementIdentity = (element: Element) =>
-              [
-                element.getAttribute('class') ?? '',
-                element.getAttribute('data-testid') ?? '',
-                element.getAttribute('id') ?? '',
-              ].join(' ');
-            const visible = (element: Element) => {
-              if (!(element instanceof HTMLElement)) return false;
-              const style = getComputedStyle(element);
-              const box = element.getBoundingClientRect();
-              return (
-                style.display !== 'none' &&
-                style.visibility !== 'hidden' &&
-                box.width > 0 &&
-                box.height > 0
-              );
-            };
-            const results: Array<{ dateText: string; shape: string }> = [];
-            const marked = new Set<Element>();
-            const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
-            let node = walker.nextNode();
-            while (node) {
-              const match = node.nodeValue?.match(datePattern);
-              const origin = node.parentElement;
-              if (match && origin) {
-                let container: Element | null = origin;
-                let distance = 0;
-                while (
-                  container &&
-                  distance <= 6 &&
-                  !/statement|document/i.test(statementIdentity(container))
-                ) {
-                  container = container.parentElement;
-                  distance += 1;
-                }
-                if (container && distance <= 6) {
-                  const nearest = origin.closest('a, button, [role="button"], [tabindex="0"]');
-                  const controls = [
-                    ...container.querySelectorAll('a, button, [role="button"], [tabindex="0"]'),
-                  ].filter(
-                    (element) =>
-                      visible(element) &&
-                      !/contact|support|customer service/i.test(element.textContent ?? ''),
-                  );
-                  const documentControls = controls.filter((element) =>
-                    /download|view|statement|document|pdf/i.test(
-                      [
-                        element.textContent ?? '',
-                        element.getAttribute('aria-label') ?? '',
-                        element.getAttribute('title') ?? '',
-                      ].join(' '),
-                    ),
-                  );
-                  const target =
-                    documentControls.length === 1
-                      ? documentControls[0]
-                      : nearest &&
-                          container.contains(nearest) &&
-                          visible(nearest) &&
-                          !/contact|support|customer service/i.test(nearest.textContent ?? '')
-                        ? nearest
-                        : controls.length === 1
-                          ? controls[0]
-                          : null;
-                  if (target && !marked.has(target)) {
-                    marked.add(target);
-                    const classShape = (element: Element) =>
-                      [...element.classList]
-                        .filter((value) => /^[A-Za-z_-]{1,40}$/.test(value))
-                        .slice(0, 4)
-                        .join('.') || 'none';
-                    const inputTypes = [...container.querySelectorAll('input')].map(
-                      (input) => input.type || 'text',
-                    );
-                    const ownPropertyNames = Object.getOwnPropertyNames(target);
-                    const frameworkPropsKey = ownPropertyNames.find(
-                      (name) =>
-                        name.startsWith('__reactProps$') || name.startsWith('__vueParentComponent'),
-                    );
-                    const frameworkProps = frameworkPropsKey
-                      ? (target as unknown as Record<string, unknown>)[frameworkPropsKey]
-                      : undefined;
-                    const frameworkRecord =
-                      frameworkProps && typeof frameworkProps === 'object'
-                        ? (frameworkProps as Record<string, unknown>)
-                        : undefined;
-                    const targetStyle = getComputedStyle(target);
-                    const targetBox = target.getBoundingClientRect();
-                    results.push({
-                      dateText: match[0],
-                      shape: [
-                        `target=${target.tagName.toLowerCase()}`,
-                        `role=${target.getAttribute('role') ?? 'none'}`,
-                        `href=${target.hasAttribute('href')}`,
-                        `tabindex=${target.hasAttribute('tabindex')}`,
-                        `attrs=${target.getAttributeNames().sort().slice(0, 8).join('.') || 'none'}`,
-                        `classes=${classShape(target)}`,
-                        `container=${container.tagName.toLowerCase()}.${classShape(container)}`,
-                        `distance=${distance}`,
-                        `controls=${controls.length}`,
-                        `inputs=${inputTypes.length}`,
-                        `checkboxes=${inputTypes.filter((value) => value === 'checkbox').length}`,
-                        `radios=${inputTypes.filter((value) => value === 'radio').length}`,
-                        `native-click=${target instanceof HTMLElement && typeof target.onclick === 'function'}`,
-                        `framework-click=${typeof frameworkRecord?.onClick === 'function'}`,
-                        `framework-keydown=${typeof frameworkRecord?.onKeyDown === 'function'}`,
-                        `pointer=${targetStyle.pointerEvents}`,
-                        `cursor=${targetStyle.cursor}`,
-                        `box=${targetBox.width > 0 && targetBox.height > 0}`,
-                      ].join(':'),
-                    });
-                  }
-                }
-              }
-              node = walker.nextNode();
-            }
-            return results;
-          })
+          .evaluate(inspectWellsFargoStatementControls, false)
           .catch(() => []);
         for (const markedControl of markedControls) {
-          const date = wellsFargoDateFromText(markedControl.dateText);
+          const date = uniqueWellsFargoStatementDate(markedControl.dateTexts);
           if (date) {
             observedControls.push({
               date,

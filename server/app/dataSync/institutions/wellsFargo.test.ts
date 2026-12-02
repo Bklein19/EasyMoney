@@ -2,6 +2,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { chromium } from 'playwright';
 
 import { wellsFargoActivityParser } from '../../importParsers/wellsFargoActivity.ts';
 import { parseWellsFargoStatementText } from '../../importParsers/moneyParsers/wells-fargo-statement-pdf.ts';
@@ -13,6 +14,7 @@ import {
   isWellsFargoAuthenticatedPage,
   isWellsFargoActivityDownloadRequest,
   isWellsFargoStatementDownloadRequest,
+  locateWellsFargoStatementControls,
   mapWellsFargoAccounts,
   openWellsFargoAccount,
   parseWellsFargoAccountCandidates,
@@ -42,6 +44,35 @@ afterEach(async () => {
     temporaryDirectories.splice(0).map((path) => rm(path, { recursive: true, force: true })),
   );
 });
+
+test('clicks the discovered statement action even when the date is not an anchor', async () => {
+  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.setContent(`
+      <div class="statement-row"><span>September 3, 2026</span><button>View</button></div>
+      <div class="statement-row"><span>Sep. 13, 2026</span><button data-fixture="download"
+        onclick="this.dataset.clicked = 'yes'">Download PDF</button></div>
+      <div class="statement-row" hidden><span>Sep. 13, 2026</span><button>Download PDF</button></div>
+      <div class="statement-list"><span>Sep. 13, 2026 – Sep. 30, 2026</span><button>View</button></div>
+      <a role="link" tabindex="0">Sep. 13, 2026</a>`);
+    const matches = await locateWellsFargoStatementControls(page.mainFrame(), '2026-09-13');
+    expect(matches).toHaveLength(1);
+    await matches[0]!.click();
+    expect(await page.locator('[data-fixture="download"]').getAttribute('data-clicked')).toBe(
+      'yes',
+    );
+    await page
+      .locator('.statement-row')
+      .first()
+      .evaluate((row) => {
+        row.innerHTML = '<span>Sep. 13, 2026</span><button>View</button>';
+      });
+    expect(await locateWellsFargoStatementControls(page.mainFrame(), '2026-09-13')).toHaveLength(2);
+  } finally {
+    await browser.close();
+  }
+}, 15_000);
 
 test('Wells Fargo progress reports PII-free elapsed phase timing', () => {
   const events: WellsFargoProgressEvent[] = [];
