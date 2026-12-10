@@ -17,6 +17,7 @@ import {
   type BrowserNativeResponse,
 } from '../browserRequest.ts';
 import type { Download, Frame, Locator, Page, Request, Response, Route } from 'playwright';
+import { runAuthenticatedHttpRequest } from '../authenticatedHttp.ts';
 
 const LOGIN_URL = 'https://connect.secure.wellsfargo.com/auth/login/present';
 const ACCOUNT_SUMMARY_URL = 'https://connect.secure.wellsfargo.com/accounts/start';
@@ -37,13 +38,16 @@ const AUTHENTICATION_PROBE_TIMEOUT_MS = 10_000;
 export type WellsFargoAccountKind = 'checking' | 'savings' | 'credit-card';
 export type WellsFargoArtifactKind = 'activity' | 'statement';
 export type WellsFargoProgressStatus = 'started' | 'waiting' | 'completed' | 'skipped' | 'failed';
+type WellsFargoActivityTransport = 'authenticated-http' | 'browser-http';
 
 export interface WellsFargoAccountIdentity {
   kind: WellsFargoAccountKind;
   last4: string;
 }
 
-export type WellsFargoRemoteAccount = WellsFargoAccountIdentity;
+export interface WellsFargoRemoteAccount extends WellsFargoAccountIdentity {
+  detailUrl?: string;
+}
 
 export interface WellsFargoSyncAccount extends WellsFargoAccountIdentity {
   accountId: number;
@@ -62,6 +66,7 @@ export interface WellsFargoAccountCandidate {
   label: string;
   destination?: string;
   observedKind?: WellsFargoAccountKind;
+  detailUrl?: string;
 }
 
 export interface WellsFargoStatementCandidate {
@@ -146,6 +151,7 @@ export interface WellsFargoProgressEvent {
   artifactCount?: number;
   accountKind?: WellsFargoAccountKind;
   artifactKind?: WellsFargoArtifactKind;
+  transport?: WellsFargoActivityTransport;
   byteLength?: number;
   transactionCount?: number;
   balanceCount?: number;
@@ -195,6 +201,7 @@ type ArtifactPlan = ArtifactIdentityPlan & {
 
 type ArtifactDownload = ArtifactPlan & {
   byteLength: number;
+  transport?: WellsFargoActivityTransport;
 };
 
 type AccountCapabilities = {
@@ -216,6 +223,7 @@ function wellsFargoBrowserBindings(
   return {
     accountCapabilities: wellsFargoAccountCapabilities,
     discoverAccounts: discoverWellsFargoAccounts,
+    openStatements: openWellsFargoStatements,
     discoverStatements: (
       page: Page,
       account: WellsFargoAccountIdentity,
@@ -352,7 +360,11 @@ export function parseWellsFargoAccountCandidates(
     if (accounts.has(identity)) {
       throw new Error(`Multiple Wells Fargo ${kind} accounts have an ambiguous routing identity`);
     }
-    accounts.set(identity, { kind, last4 });
+    accounts.set(identity, {
+      kind,
+      last4,
+      ...(candidate.detailUrl && { detailUrl: candidate.detailUrl }),
+    });
   }
   if (accounts.size === 0)
     throw new Error('Wells Fargo did not expose a supported checking, savings, or card account');
@@ -920,6 +932,7 @@ export async function discoverWellsFargoAccounts(page: Page): Promise<WellsFargo
   const candidates: WellsFargoAccountCandidate[] = [];
   for (let index = 0; index < count; index += 1) {
     await ensureWellsFargoAccountSummary(page);
+    const summaryUrl = page.url();
     const control = wellsFargoAccountControls(page).nth(index);
     const label = (await control.textContent())?.replace(/\s+/g, ' ').trim() ?? '';
     if (!wellsFargoAccountLast4FromLabel(label)) continue;
@@ -938,15 +951,65 @@ export async function discoverWellsFargoAccounts(page: Page): Promise<WellsFargo
         'Wells Fargo did not expose a supported account kind on its account detail page',
       );
     }
-    candidates.push({ label, observedKind });
+    const current = wellsFargoAccountDetailUrl(page.url());
+    const detailUrl = current && current !== summaryUrl ? current : undefined;
+    candidates.push({ label, observedKind, detailUrl });
   }
-  return parseWellsFargoAccountCandidates(candidates);
+  const accounts = parseWellsFargoAccountCandidates(candidates);
+  // Some client-side account links reuse the same route for multiple accounts.
+  const seen = new Set<string>();
+  const shared = new Set<string>();
+  for (const { detailUrl } of accounts) {
+    if (!detailUrl) continue;
+    if (seen.has(detailUrl)) shared.add(detailUrl);
+    seen.add(detailUrl);
+  }
+  for (const account of accounts) {
+    if (account.detailUrl && shared.has(account.detailUrl)) delete account.detailUrl;
+  }
+  return accounts;
+}
+
+function wellsFargoAccountDetailUrl(value: string): string | undefined {
+  const url = URL.parse(value);
+  if (!url || url.origin !== accountSummaryOrigin || url.username || url.password) return;
+  if (!url.pathname.startsWith('/accounts/')) return;
+  return url.href;
+}
+
+async function reopenWellsFargoAccount(
+  page: Page,
+  account: WellsFargoRemoteAccount,
+): Promise<boolean> {
+  const destination = account.detailUrl && wellsFargoAccountDetailUrl(account.detailUrl);
+  if (!destination || !/^\d{4}$/.test(account.last4)) return false;
+  const response = await page
+    .goto(destination, { waitUntil: 'domcontentloaded', timeout: 10_000 })
+    .catch(() => null);
+  if (!response?.ok() || page.url() !== destination) return false;
+  const accountHeading = page.getByRole('heading', {
+    name: new RegExp(`(?:ending in|[x*•.…-]{2,})[\\s.…•*x-]*${account.last4}(?!\\d)`, 'i'),
+  });
+  const identityVisible = await accountHeading
+    .first()
+    .waitFor({ state: 'visible', timeout: 5_000 })
+    .then(
+      () => true,
+      () => false,
+    );
+  if (!identityVisible || page.url() !== destination) return false;
+  return (
+    (await wellsFargoAccountKindFromDetailPage(page).catch(() => null)) === account.kind &&
+    (await waitForWellsFargoAccountDetail(page, 5_000)) &&
+    page.url() === destination
+  );
 }
 
 export async function openWellsFargoAccount(
   page: Page,
   account: WellsFargoRemoteAccount,
 ): Promise<void> {
+  if (await reopenWellsFargoAccount(page, account)) return;
   await ensureWellsFargoAccountSummary(page);
   const controls = wellsFargoAccountControls(page);
   const labels = await controls.allTextContents();
@@ -991,23 +1054,27 @@ export async function clickWellsFargoAccountControl(
     }
   }
   await control.click();
-  const revealedAccountDetails = await Promise.any([
-    page
-      .getByRole('button', { name: /^Download Account Activity$/i })
-      .first()
-      .waitFor({ state: 'visible', timeout: 30_000 }),
-    page
-      .getByRole('link', { name: /^View Statements$/i })
-      .first()
-      .waitFor({ state: 'visible', timeout: 30_000 }),
-  ])
-    .then(() => true)
-    .catch(() => false);
+  const revealedAccountDetails = await waitForWellsFargoAccountDetail(page, 30_000);
   if (!revealedAccountDetails) {
     if (options.allowUnsupportedDestination) return false;
     throw new Error('A Wells Fargo account control did not reveal account details');
   }
   return true;
+}
+
+function waitForWellsFargoAccountDetail(page: Page, timeout: number): Promise<boolean> {
+  return Promise.any([
+    page
+      .getByRole('button', { name: /^Download Account Activity$/i })
+      .first()
+      .waitFor({ state: 'visible', timeout }),
+    page
+      .getByRole('link', { name: /^View Statements$/i })
+      .first()
+      .waitFor({ state: 'visible', timeout }),
+  ])
+    .then(() => true)
+    .catch(() => false);
 }
 
 async function wellsFargoAccountKindFromDetailPage(
@@ -2040,6 +2107,11 @@ export async function captureWellsFargoStatementRequest(
   }
 }
 
+async function openWellsFargoStatements(page: Page): Promise<void> {
+  const control = page.getByRole('link', { name: /^View Statements$/i }).first();
+  await control.click();
+}
+
 async function discoverWellsFargoStatements(
   page: Page,
   account: WellsFargoAccountIdentity,
@@ -2047,8 +2119,6 @@ async function discoverWellsFargoStatements(
   through: string,
   onBlocked?: (page: Page) => Promise<void>,
 ): Promise<WellsFargoStatementCandidate[]> {
-  const control = page.getByRole('link', { name: /^View Statements$/i }).first();
-  await control.click();
   const accountCombobox = page.getByRole('combobox', { name: /account/i }).first();
   await accountCombobox.waitFor({ state: 'visible', timeout: 30_000 }).catch(() => {
     throw new Error('Wells Fargo statement account selector did not load');
@@ -2683,8 +2753,48 @@ export async function wellsFargoArtifactResponse(
   kind: WellsFargoArtifactKind,
   request: WellsFargoApiRequest,
   capturedResponse?: BrowserNativeResponse,
-): Promise<BrowserNativeResponse> {
-  if (!capturedResponse) return executeWellsFargoApiRequest(page, request);
+): Promise<BrowserNativeResponse & { transport?: WellsFargoActivityTransport }> {
+  if (!capturedResponse) {
+    if (kind === 'activity') {
+      try {
+        const direct = await runAuthenticatedHttpRequest(page, {
+          url: asWellsFargoUrl(request.url).toString(),
+          method: request.method,
+          headers: {
+            ...(request.body !== undefined && {
+              'content-type': 'application/x-www-form-urlencoded',
+            }),
+            ...request.headers,
+          },
+          body:
+            request.bodyBase64 === undefined
+              ? request.body
+              : Buffer.from(request.bodyBase64, 'base64'),
+          maxRedirects: 0,
+          timeoutMs: 10_000,
+        });
+        const response = {
+          status: direct.status,
+          url: direct.finalUrl,
+          headers: direct.headers,
+          bodyBase64: direct.body.toString('base64'),
+          redirected: false,
+          transport: 'authenticated-http' as const,
+        };
+        assertArtifactResponse(
+          response,
+          wellsFargoActivityBodyFromApiResponse(response),
+          'activity',
+        );
+        return response;
+      } catch {
+        // This is a read-only export. The same request can run inside Chrome if
+        // the bank rejects the HTTP client or responds with an authentication page.
+      }
+      return { ...(await executeWellsFargoApiRequest(page, request)), transport: 'browser-http' };
+    }
+    return executeWellsFargoApiRequest(page, request);
+  }
   if (kind !== 'statement') {
     throw new Error('Wells Fargo captured response did not belong to a statement');
   }
@@ -2717,7 +2827,12 @@ async function downloadWellsFargoArtifact(
   assertArtifactResponse(response, body, plan.kind);
   const path = resolve(outputDir, plan.fileName);
   await writeFile(path, body, { mode: 0o600 });
-  return { ...plan, path, byteLength: body.length };
+  return {
+    ...plan,
+    path,
+    byteLength: body.length,
+    ...(response.transport && { transport: response.transport }),
+  };
 }
 
 async function validateDownloadedWellsFargoArtifact(
@@ -2806,6 +2921,7 @@ export function buildWellsFargoBrowserProgram(
     const config = ${JSON.stringify({ accounts: config.accounts })};
     const artifacts = [];
     const unavailable = [];
+    const statementAccounts = [];
     const report = event => bindings.report(event);
     try {
       report({ step: 'sync', status: 'started', message: 'Starting Wells Fargo sync' });
@@ -2877,7 +2993,7 @@ export function buildWellsFargoBrowserProgram(
           const downloaded = await bindings.downloadArtifact(page, plan, request);
           report({
             step: 'activity-download', status: 'completed', message: 'Wells Fargo activity API download complete',
-            artifactKind: 'activity', ...accountDetails,
+            artifactKind: 'activity', transport: downloaded.transport, ...accountDetails,
           });
           report({
             step: 'activity-validation', status: 'started', message: 'Validating Wells Fargo activity with EasyMoney',
@@ -2907,68 +3023,7 @@ export function buildWellsFargoBrowserProgram(
         }
 
         if (capabilities.statements) {
-          await bindings.openAccount(page, account);
-          report({
-            step: 'statement-metadata', status: 'started', message: 'Discovering Wells Fargo statement metadata',
-            artifactKind: 'statement', ...accountDetails,
-          });
-          const statements = await bindings.discoverStatements(
-            page,
-            account,
-            planned.statementFrom,
-            planned.statementThrough,
-          );
-          report({
-            step: 'statement-metadata', status: 'completed', message: 'Wells Fargo statement metadata discovery complete',
-            artifactKind: 'statement', artifactCount: statements.length, ...accountDetails,
-          });
-          for (let artifactIndex = 0; artifactIndex < statements.length; artifactIndex += 1) {
-            const statement = statements[artifactIndex];
-            const artifactDetails = {
-              artifactKind: 'statement',
-              artifactIndex: artifactIndex + 1,
-              artifactCount: statements.length,
-              ...accountDetails,
-            };
-            const fileName = 'wells-fargo-' + account.kind + '-' + account.last4 + '-' + statement.date + '.pdf';
-            const plan = {
-              accountId: planned.accountId,
-              fileName,
-              kind: 'statement',
-              account: { kind: account.kind, last4: account.last4 },
-              coveredFrom: statement.date,
-              coveredThrough: statement.date,
-            };
-            report({
-              step: 'statement-download', status: 'started', message: 'Downloading a Wells Fargo statement through the authenticated API',
-              ...artifactDetails,
-            });
-            const downloaded = await bindings.downloadArtifact(
-              page,
-              plan,
-              statement.request,
-              statement.capturedResponse,
-            );
-            report({
-              step: 'statement-download', status: 'completed', message: 'Wells Fargo statement API download complete',
-              ...artifactDetails,
-            });
-            report({
-              step: 'statement-validation', status: 'started', message: 'Validating a Wells Fargo statement with EasyMoney',
-              ...artifactDetails,
-            });
-            const validated = await bindings.validateArtifact(downloaded);
-            artifacts.push(validated);
-            report({
-              step: 'statement-validation', status: 'completed', message: 'Wells Fargo statement validation complete',
-              byteLength: validated.byteLength,
-              transactionCount: validated.transactionCount,
-              balanceCount: validated.balanceCount,
-              parserValidated: true,
-              statementTotalsValidation: validated.statementTotalsValidation ?? 'unavailable',
-              ...artifactDetails,
-            });
-          }
+          statementAccounts.push({ account, planned, accountDetails });
         } else {
           unavailable.push({
             accountId: planned.accountId,
@@ -2978,6 +3033,74 @@ export function buildWellsFargoBrowserProgram(
           report({
             step: 'statement-metadata', status: 'skipped', message: 'Wells Fargo did not offer statements for this account',
             artifactKind: 'statement', ...accountDetails,
+          });
+        }
+      }
+
+      if (statementAccounts.length > 0) {
+        await bindings.openAccount(page, statementAccounts.at(-1).account);
+        await bindings.openStatements(page);
+      }
+      for (const { account, planned, accountDetails } of statementAccounts) {
+        report({
+          step: 'statement-metadata', status: 'started', message: 'Discovering Wells Fargo statement metadata',
+          artifactKind: 'statement', ...accountDetails,
+        });
+        const statements = await bindings.discoverStatements(
+          page,
+          account,
+          planned.statementFrom,
+          planned.statementThrough,
+        );
+        report({
+          step: 'statement-metadata', status: 'completed', message: 'Wells Fargo statement metadata discovery complete',
+          artifactKind: 'statement', artifactCount: statements.length, ...accountDetails,
+        });
+        for (let artifactIndex = 0; artifactIndex < statements.length; artifactIndex += 1) {
+          const statement = statements[artifactIndex];
+          const artifactDetails = {
+            artifactKind: 'statement',
+            artifactIndex: artifactIndex + 1,
+            artifactCount: statements.length,
+            ...accountDetails,
+          };
+          const fileName = 'wells-fargo-' + account.kind + '-' + account.last4 + '-' + statement.date + '.pdf';
+          const plan = {
+            accountId: planned.accountId,
+            fileName,
+            kind: 'statement',
+            account: { kind: account.kind, last4: account.last4 },
+            coveredFrom: statement.date,
+            coveredThrough: statement.date,
+          };
+          report({
+            step: 'statement-download', status: 'started', message: 'Downloading a Wells Fargo statement through the authenticated API',
+            ...artifactDetails,
+          });
+          const downloaded = await bindings.downloadArtifact(
+            page,
+            plan,
+            statement.request,
+            statement.capturedResponse,
+          );
+          report({
+            step: 'statement-download', status: 'completed', message: 'Wells Fargo statement API download complete',
+            ...artifactDetails,
+          });
+          report({
+            step: 'statement-validation', status: 'started', message: 'Validating a Wells Fargo statement with EasyMoney',
+            ...artifactDetails,
+          });
+          const validated = await bindings.validateArtifact(downloaded);
+          artifacts.push(validated);
+          report({
+            step: 'statement-validation', status: 'completed', message: 'Wells Fargo statement validation complete',
+            byteLength: validated.byteLength,
+            transactionCount: validated.transactionCount,
+            balanceCount: validated.balanceCount,
+            parserValidated: true,
+            statementTotalsValidation: validated.statementTotalsValidation ?? 'unavailable',
+            ...artifactDetails,
           });
         }
       }

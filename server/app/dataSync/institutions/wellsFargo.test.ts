@@ -11,6 +11,7 @@ import {
   captureWellsFargoStatementRequest,
   clickWellsFargoAccountControl,
   createWellsFargoProgress,
+  discoverWellsFargoAccounts,
   ensureWellsFargoAccountSummary,
   isWellsFargoAuthenticatedPage,
   isWellsFargoActivityDownloadRequest,
@@ -516,6 +517,60 @@ test('Wells Fargo account navigation accepts authenticated detail controls witho
   ).resolves.toBeUndefined();
   expect(currentUrl).toBe('https://connect.secure.wellsfargo.com/accounts/detail');
 });
+
+test.each([[true], [false]] as const)(
+  'Wells Fargo verifies the account on a directly opened detail page (identity matches=%s)',
+  async (identityMatches) => {
+    const browser = await chromium.launch({ channel: 'chrome', headless: true });
+    try {
+      const page = await browser.newPage();
+      const origin = 'https://connect.secure.wellsfargo.com';
+      const details = '/accounts/checking/fixture';
+      const visits: string[] = [];
+      let detailVisits = 0;
+      await page.route('**/*', async (route) => {
+        const path = new URL(route.request().url()).pathname;
+        visits.push(path);
+        const wrongAccount = path === details && ++detailVisits === 2 && !identityMatches;
+        const markup = new Map([
+          [
+            '/accounts/start',
+            `<h1>Account Summary</h1><a href="${details}">Checking Account number ending in 1234</a>`,
+          ],
+          [
+            details,
+            wrongAccount
+              ? '<h1>Everyday Checking ••9999</h1><a href="/accounts/start">Account Summary</a>'
+              : '<h1>Everyday Checking ••1234</h1><button>Download Account Activity</button><a href="/edocs/fixture">View Statements</a>',
+          ],
+          ['/edocs/fixture', '<h1>Statements and Documents</h1>'],
+        ]);
+        await route.fulfill({
+          contentType: 'text/html; charset=utf-8',
+          body: markup.get(path) ?? '',
+        });
+      });
+      await page.goto(`${origin}/accounts/start`);
+      const [account] = await discoverWellsFargoAccounts(page);
+      expect(account?.detailUrl).toBe(origin + details);
+      await page.getByRole('link', { name: 'View Statements' }).click();
+
+      const visitsBeforeReopen = visits.length;
+      await openWellsFargoAccount(page, account!);
+
+      expect(visits.slice(visitsBeforeReopen)).toEqual(
+        identityMatches ? [details] : [details, '/accounts/start', details],
+      );
+      expect(page.url()).toBe(origin + details);
+      expect(
+        await page.getByRole('heading', { name: 'Everyday Checking ••1234' }).isVisible(),
+      ).toBe(true);
+    } finally {
+      await browser.close();
+    }
+  },
+  15_000,
+);
 
 test('Wells Fargo discovery skips rewards SSO links before opening them', async () => {
   let clicked = false;
@@ -1055,6 +1110,72 @@ test('Wells Fargo reloads its verified statement list when browser history canno
   expect(gotoUrl).toBe(statementPageUrl);
 });
 
+test.each([200, 403])(
+  'Wells Fargo tries direct HTTP for activity with status %i',
+  async (status) => {
+    const origin = 'https://connect.secure.wellsfargo.com';
+    const url = `${origin}/web/oapi/graphql`;
+    const payload = Buffer.from('{"operationName":"downloadAccountData"}');
+    const csv = 'Date,Amount,Description\n09/01/2026,-12.34,Synthetic\n';
+    const responseBody = Buffer.from(
+      JSON.stringify({
+        data: { downloadAccountData: { status: true, activities: csv } },
+      }),
+    );
+    const contentType = 'application/json';
+    let httpRequests = 0;
+    let browserRequests = 0;
+    const page = {
+      url: () => `${origin}/accounts/detail`,
+      request: {
+        async fetch(
+          destination: string,
+          options: { method: string; data: Buffer; headers: Record<string, string> },
+        ) {
+          httpRequests += 1;
+          expect(destination).toBe(url);
+          expect(options.method).toBe('POST');
+          expect(options.data).toEqual(payload);
+          expect(options.headers).toMatchObject({
+            'content-type': contentType,
+            'x-csrf-token': 'fixture',
+            origin,
+          });
+          return {
+            url: () => url,
+            status: () => status,
+            statusText: () => '',
+            headersArray: () => [{ name: 'content-type', value: contentType }],
+            body: async () => responseBody,
+            dispose: async () => {},
+          };
+        },
+      },
+      evaluate: async () => {
+        browserRequests += 1;
+        return {
+          url,
+          status: 200,
+          headers: { 'content-type': contentType },
+          bodyBase64: responseBody.toString('base64'),
+          redirected: false,
+        };
+      },
+    } as unknown as Parameters<typeof wellsFargoArtifactResponse>[0];
+
+    const response = await wellsFargoArtifactResponse(page, 'activity', {
+      url,
+      method: 'POST',
+      bodyBase64: payload.toString('base64'),
+      headers: { 'content-type': contentType, 'x-csrf-token': 'fixture' },
+    });
+    expect(wellsFargoActivityBodyFromApiResponse(response).toString()).toBe(csv);
+    expect(response.transport).toBe(status === 200 ? 'authenticated-http' : 'browser-http');
+    expect(httpRequests).toBe(1);
+    expect(browserRequests).toBe(status === 200 ? 0 : 1);
+  },
+);
+
 test('Wells Fargo decodes the authenticated activity API JSON into CSV bytes', () => {
   const csv = Buffer.from('Date,Amount,Description\n09/01/2026,-12.34,Synthetic\n');
   const response = {
@@ -1548,4 +1669,63 @@ test('Wells Fargo browser program uses dependency waits and direct request bindi
   ]) {
     expect(program).toContain(`step: '${step}'`);
   }
+});
+
+test('Wells Fargo finishes activity before opening one statement session for all accounts', async () => {
+  const planned = [
+    { accountId: 1, kind: 'checking', last4: '1001' },
+    { accountId: 2, kind: 'credit-card', last4: '1002' },
+    { accountId: 3, kind: 'savings', last4: '1003' },
+  ].map((account) => ({
+    ...account,
+    kind: account.kind as 'checking' | 'credit-card' | 'savings',
+    activityFrom: '2026-07-01',
+    activityThrough: '2026-08-01',
+    statementFrom: '2026-06-30',
+    statementThrough: '2026-08-01',
+  }));
+  const program = Function(`return (${buildWellsFargoBrowserProgram({ accounts: planned })})`)();
+  const steps: string[] = [];
+  let selected = '';
+  const result = JSON.parse(
+    await program({}, () => {}, {
+      report() {},
+      safeError: (error: Error) => error.message,
+      isAuthenticated: async () => true,
+      discoverAccounts: async () => planned,
+      mapAccounts: mapWellsFargoAccounts,
+      openAccount: async (_page: unknown, account: { last4: string }) => {
+        selected = account.last4;
+        steps.push(`account ${selected}`);
+      },
+      accountCapabilities: async () => ({ activity: true, statements: selected !== '1003' }),
+      prepareActivityRequest: async () => ({}),
+      downloadArtifact: async (_page: unknown, plan: { accountId: number; kind: string }) => {
+        steps.push(`${plan.kind} ${plan.accountId}`);
+        return plan;
+      },
+      validateArtifact: async (artifact: unknown) => artifact,
+      openStatements: async () => {
+        steps.push('open statements');
+      },
+      discoverStatements: async () => [{ date: '2026-07-31', request: {} }],
+    }),
+  );
+
+  expect(result.status).toBe('complete');
+  expect(steps).toEqual([
+    'account 1001',
+    'activity 1',
+    'account 1002',
+    'activity 2',
+    'account 1003',
+    'activity 3',
+    'account 1002',
+    'open statements',
+    'statement 1',
+    'statement 2',
+  ]);
+  expect(result.unavailable).toEqual([
+    { accountId: 3, kind: 'statement', account: { kind: 'savings', last4: '1003' } },
+  ]);
 });
