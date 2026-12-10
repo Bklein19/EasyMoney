@@ -21,36 +21,83 @@ import {
 
 export const ROBINHOOD_CREDIT_PROFILE_NAME = 'robinhood-credit-catchup';
 const LOGIN_URL = 'https://robinhood.com/login/?to=%2Fbanking';
+const ROBINHOOD_ORIGIN = new URL(LOGIN_URL).origin;
 
-/** Read only the already-authorized browser token; credentials never leave the login page. */
-async function robinhoodSessionToken(page: Page): Promise<string | undefined> {
-  if (new URL(page.url()).origin !== 'https://robinhood.com') return undefined;
-  return page.evaluate(() => {
-    const raw = localStorage.getItem('web:auth_state');
-    function find(value: unknown, depth = 0): string | undefined {
-      if (!value || typeof value !== 'object' || depth > 4) return;
-      const object = value as Record<string, unknown>;
-      if (typeof object.access_token === 'string') return object.access_token;
-      if (typeof object.accessToken === 'string') return object.accessToken;
-      for (const [key, item] of Object.entries(object)) {
-        if (/password|credential/i.test(key)) continue;
-        const token = find(item, depth + 1);
-        if (token) return token;
-      }
-    }
-    try {
-      return raw ? find(JSON.parse(raw)) : undefined;
-    } catch {
-      return undefined;
-    }
+type RobinhoodCreditSession = { token: string; timeZone: string };
+
+function robinhoodCreditSessionSnapshot(origin: string): RobinhoodCreditSession | undefined {
+  if (location.origin !== origin || location.pathname.startsWith('/login')) return undefined;
+  const passwordVisible = [...document.querySelectorAll('input[type="password"]')].some((input) => {
+    const bounds = input.getBoundingClientRect();
+    return (
+      bounds.width > 0 && bounds.height > 0 && getComputedStyle(input).visibility === 'visible'
+    );
   });
+  if (passwordVisible) return undefined;
+
+  function find(value: unknown, depth = 0): string | undefined {
+    if (!value || typeof value !== 'object' || depth > 4) return;
+    const object = value as Record<string, unknown>;
+    if (typeof object.access_token === 'string') return object.access_token;
+    if (typeof object.accessToken === 'string') return object.accessToken;
+    for (const [key, item] of Object.entries(object)) {
+      if (/password|credential/i.test(key)) continue;
+      const token = find(item, depth + 1);
+      if (token) return token;
+    }
+  }
+
+  const raw = localStorage.getItem('web:auth_state');
+  let token: string | undefined;
+  try {
+    token = raw ? find(JSON.parse(raw)) : undefined;
+  } catch {
+    return undefined;
+  }
+  if (token) return { token, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone };
+}
+
+/** Capture session metadata from one document. The login redirect can replace that document. */
+export async function readRobinhoodCreditSession(
+  page: Pick<Page, 'url' | 'evaluate' | 'waitForLoadState' | 'isClosed'>,
+): Promise<RobinhoodCreditSession | undefined> {
+  for (let attempt = 1; attempt <= 5; attempt += 1) {
+    const url = new URL(page.url());
+    if (url.origin !== ROBINHOOD_ORIGIN || url.pathname.startsWith('/login')) return undefined;
+    try {
+      return await page.evaluate(robinhoodCreditSessionSnapshot, ROBINHOOD_ORIGIN);
+    } catch (error) {
+      if (
+        !(error instanceof Error) ||
+        !/execution context was destroyed|cannot find context with specified id/i.test(
+          error.message,
+        ) ||
+        page.isClosed()
+      )
+        throw error;
+      if (attempt === 5) break;
+      await page
+        .waitForLoadState('domcontentloaded', { timeout: 2_000 })
+        .catch((waitError: unknown) => {
+          if (!(waitError instanceof Error) || waitError.name !== 'TimeoutError') throw waitError;
+        });
+    }
+  }
+  throw new Error('Robinhood credit page kept navigating after sign in');
 }
 
 export async function isRobinhoodCreditAuthenticated(page: Page): Promise<boolean> {
-  const url = new URL(page.url());
-  if (url.origin !== 'https://robinhood.com' || url.pathname.startsWith('/login')) return false;
-  if (await page.locator('input[type="password"]:visible').count()) return false;
-  return Boolean(await robinhoodSessionToken(page));
+  return Boolean(await readRobinhoodCreditSession(page));
+}
+
+export async function waitUntilRobinhoodCreditAuthenticated(
+  page: Page,
+  timeout: number,
+): Promise<void> {
+  const session = await page.waitForFunction(robinhoodCreditSessionSnapshot, ROBINHOOD_ORIGIN, {
+    timeout,
+  });
+  await session.dispose();
 }
 
 export function robinhoodCreditCoverageWindow(context: SyncConnectorRunContext): {
@@ -83,9 +130,8 @@ export function robinhoodCreditCoverageWindow(context: SyncConnectorRunContext):
 async function downloadRobinhoodCreditArtifacts(
   page: Page,
   context: SyncConnectorRunContext,
+  { token, timeZone }: RobinhoodCreditSession,
 ): Promise<RoutedSyncArtifact[]> {
-  const token = await robinhoodSessionToken(page);
-  if (!token) throw new RobinhoodAuthenticationRequired();
   const query = createRobinhoodCreditQuery(page, token);
   context.report({
     type: 'phase',
@@ -106,7 +152,6 @@ async function downloadRobinhoodCreditArtifacts(
   const accountResponse = await query('CreditCardScreenQuery', ROBINHOOD_CREDIT_ACCOUNT_QUERY);
   const catalogResponse = await query('StatementsScreenQuery', ROBINHOOD_CREDIT_STATEMENTS_QUERY);
   const { from, to } = robinhoodCreditCoverageWindow(context);
-  const timeZone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
   const capturedAt =
     accountResponse.capturedAt ?? identityResponse.capturedAt ?? new Date().toISOString();
   const artifacts: RoutedSyncArtifact[] = [];
@@ -183,14 +228,16 @@ export async function runRobinhoodCreditSync(
       completionDescription: 'Robinhood credit card downloads are ready for review.',
       authenticationRecoveryUrl: LOGIN_URL,
       isAuthenticated: isRobinhoodCreditAuthenticated,
+      waitUntilAuthenticated: waitUntilRobinhoodCreditAuthenticated,
       onProgress(message) {
         context.report({ type: 'phase', message });
       },
       programBindings: {
         async execute(page: Page) {
-          if (!(await isRobinhoodCreditAuthenticated(page))) return { status: 'login-required' };
           try {
-            const artifacts = await downloadRobinhoodCreditArtifacts(page, context);
+            const session = await readRobinhoodCreditSession(page);
+            if (!session) return { status: 'login-required' };
+            const artifacts = await downloadRobinhoodCreditArtifacts(page, context, session);
             return { status: 'complete', artifacts };
           } catch (error) {
             if (error instanceof RobinhoodAuthenticationRequired)

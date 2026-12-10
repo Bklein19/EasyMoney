@@ -1,7 +1,12 @@
 import { expect, test } from 'bun:test';
+import { chromium, type Page } from 'playwright';
 
 import type { SyncAccountCoverage, SyncConnectorRunContext } from '../connector.ts';
-import { robinhoodCreditCoverageWindow } from './robinhoodCredit.ts';
+import {
+  readRobinhoodCreditSession,
+  robinhoodCreditCoverageWindow,
+  waitUntilRobinhoodCreditAuthenticated,
+} from './robinhoodCredit.ts';
 import { createRobinhoodCreditConnector } from './robinhoodCreditConnector.ts';
 
 function account(type: string, institution = 'Robinhood'): SyncAccountCoverage {
@@ -62,3 +67,68 @@ test('first card connection requests all available history and later runs overla
     }),
   ).toEqual({ from: '2026-10-01', to: '2026-10-31' });
 });
+
+test('Robinhood session reads retry a replaced document, with a bounded failure if redirects persist', async () => {
+  let reads = 0;
+  let navigationWaits = 0;
+  const evaluate = () => {
+    throw new Error('Execution context was destroyed, most likely because of a navigation');
+  };
+  const read = (persistentlyNavigating: boolean) =>
+    readRobinhoodCreditSession({
+      url: () => 'https://robinhood.com/banking',
+      isClosed: () => false,
+      waitForLoadState: async () => {
+        navigationWaits += 1;
+      },
+      evaluate: (async () => {
+        reads += 1;
+        if (persistentlyNavigating || reads === 1) evaluate();
+        return { token: 'synthetic-session', timeZone: 'America/Los_Angeles' };
+      }) as Page['evaluate'],
+    });
+
+  expect(await read(false)).toEqual({
+    token: 'synthetic-session',
+    timeZone: 'America/Los_Angeles',
+  });
+  expect([reads, navigationWaits]).toEqual([2, 1]);
+  await expect(read(true)).rejects.toThrow('Robinhood credit page kept navigating after sign in');
+  expect([reads, navigationWaits]).toEqual([7, 5]);
+});
+
+test('Robinhood waits for a session after redirect and checks the executing document origin', async () => {
+  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  try {
+    const page = await browser.newPage({ timezoneId: 'America/Los_Angeles' });
+    await page.route('**/*', async (route) => {
+      const path = new URL(route.request().url()).pathname;
+      const script =
+        path === '/login/'
+          ? `setTimeout(() => location.assign('/banking'), 100)`
+          : `setTimeout(() => localStorage.setItem('web:auth_state', '{"session":{"access_token":"synthetic-session"}}'), 100)`;
+      await route.fulfill({ contentType: 'text/html', body: `<script>${script}</script>` });
+    });
+    await page.goto('https://robinhood.com/login/');
+    expect(await readRobinhoodCreditSession(page)).toBeUndefined();
+    await waitUntilRobinhoodCreditAuthenticated(page, 4_000);
+    expect(await readRobinhoodCreditSession(page)).toEqual({
+      token: 'synthetic-session',
+      timeZone: 'America/Los_Angeles',
+    });
+
+    await page.goto('https://example.test/banking');
+    await page.waitForFunction(() => localStorage.getItem('web:auth_state'));
+    expect(
+      await readRobinhoodCreditSession({
+        // Simulate a stale URL observed immediately before a cross-origin navigation.
+        url: () => 'https://robinhood.com/banking',
+        evaluate: page.evaluate.bind(page),
+        waitForLoadState: page.waitForLoadState.bind(page),
+        isClosed: page.isClosed.bind(page),
+      }),
+    ).toBeUndefined();
+  } finally {
+    await browser.close();
+  }
+}, 15_000);
