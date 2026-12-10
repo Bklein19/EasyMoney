@@ -655,6 +655,90 @@ test('Wells Fargo uses a visible account-summary link without walking back into 
   expect(gotoCount).toBe(0);
 });
 
+test.each(['stuck', 'click-failed'] as const)(
+  'Wells Fargo reopens the previously verified account summary when the statements link is %s',
+  async (navigation) => {
+    const origin = 'https://connect.secure.wellsfargo.com';
+    const summary = `${origin}/accounts/inquiry/summary/home/default`;
+    const statements = `${origin}/edocs/statements`;
+    let currentUrl = `${summary}?session=fixture`;
+    let linkClicks = 0;
+    let goBackCount = 0;
+    const navigations: string[] = [];
+    const heading = {
+      first() {
+        return this;
+      },
+      isVisible: async () => currentUrl.startsWith(summary),
+      waitFor: async () => {
+        if (!currentUrl.startsWith(summary)) throw new Error('Heading is absent');
+      },
+    };
+    const link = {
+      first() {
+        return this;
+      },
+      isVisible: async () => currentUrl === statements,
+      click: async () => {
+        linkClicks += 1;
+        if (navigation === 'click-failed') throw new Error('Link click was interrupted');
+      },
+    };
+    const page = {
+      url: () => currentUrl,
+      getByRole: (role: string) => (role === 'heading' ? heading : link),
+      goBack: async () => {
+        goBackCount += 1;
+        currentUrl = 'https://example.test/before-sign-in';
+        return null;
+      },
+      goto: async (url: string) => {
+        navigations.push(url);
+        currentUrl = url;
+      },
+    } as unknown as Parameters<typeof ensureWellsFargoAccountSummary>[0];
+
+    await ensureWellsFargoAccountSummary(page);
+    currentUrl = statements;
+    await ensureWellsFargoAccountSummary(page);
+
+    expect(linkClicks).toBe(1);
+    expect(goBackCount).toBe(1);
+    expect(navigations).toEqual([summary]);
+    expect(currentUrl).toBe(summary);
+  },
+);
+
+test('Wells Fargo gets back to the accounts after an unresponsive statements-page link', async () => {
+  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  try {
+    const page = await browser.newPage();
+    const origin = 'https://connect.secure.wellsfargo.com';
+    const summary = `${origin}/accounts/inquiry/summary/home/default`;
+    const statements = `${origin}/edocs/statements`;
+    await page.route('**/*', (route) =>
+      route.fulfill({
+        contentType: 'text/html',
+        body:
+          route.request().url() === summary
+            ? '<h1>Account Summary</h1><a href="/edocs/statements">View Statements</a>'
+            : `<h1>Statements and Documents</h1><a href="/accounts/start" onclick="event.preventDefault()">Account Summary</a>`,
+      }),
+    );
+    await page.goto(summary);
+    await ensureWellsFargoAccountSummary(page);
+    await page.getByRole('link', { name: 'View Statements' }).click();
+    expect(page.url()).toBe(statements);
+
+    await ensureWellsFargoAccountSummary(page);
+
+    expect(page.url()).toBe(summary);
+    expect(await page.getByRole('heading', { name: 'Account Summary' }).isVisible()).toBe(true);
+  } finally {
+    await browser.close();
+  }
+}, 15_000);
+
 test('Wells Fargo stops history traversal at a cross-origin page and opens account summary directly', async () => {
   let currentUrl = 'https://connect.secure.wellsfargo.com/accounts/detail';
   let summaryVisible = false;

@@ -20,6 +20,8 @@ import type { Download, Frame, Locator, Page, Request, Response, Route } from 'p
 
 const LOGIN_URL = 'https://connect.secure.wellsfargo.com/auth/login/present';
 const ACCOUNT_SUMMARY_URL = 'https://connect.secure.wellsfargo.com/accounts/start';
+const accountSummaryOrigin = new URL(ACCOUNT_SUMMARY_URL).origin;
+const accountSummaryUrls = new WeakMap<Page, string>();
 const DEFAULT_SESSION = 'wells-fargo-catchup';
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const ACTIVITY_FILENAME =
@@ -854,38 +856,55 @@ export async function waitUntilWellsFargoAuthenticated(
 
 export async function ensureWellsFargoAccountSummary(page: Page): Promise<void> {
   const heading = page.getByRole('heading', { name: /^Account Summary$/i }).first();
-  if (await heading.isVisible().catch(() => false)) return;
   const link = page.getByRole('link', { name: /^Account Summary$/i }).first();
-  if (await link.isVisible().catch(() => false)) {
-    await link.click();
-    await heading.waitFor({ state: 'visible', timeout: 30_000 }).catch(() => {
-      throw new Error('Wells Fargo account summary did not load');
-    });
-    return;
-  }
+  const currentAccountsPage = () => {
+    const current = URL.parse(page.url());
+    return current?.origin === accountSummaryOrigin && /^\/accounts(?:\/|$)/.test(current.pathname)
+      ? current
+      : null;
+  };
+  const summaryIsVisible = async (timeout?: number) => {
+    const visible = timeout
+      ? await heading.waitFor({ state: 'visible', timeout }).then(
+          () => true,
+          () => false,
+        )
+      : await heading.isVisible().catch(() => false);
+    const current = currentAccountsPage();
+    if (!visible || !current) return false;
+    accountSummaryUrls.set(page, `${current.origin}${current.pathname}`);
+    return true;
+  };
+  let followedLink = false;
+  const followSummaryLink = async () => {
+    if (followedLink || URL.parse(page.url())?.origin !== accountSummaryOrigin) return false;
+    if (!(await link.isVisible().catch(() => false))) return false;
+    followedLink = true;
+    const clicked = await link.click({ timeout: 5_000 }).then(
+      () => true,
+      () => false,
+    );
+    return clicked && (await summaryIsVisible(5_000));
+  };
+
+  if ((await summaryIsVisible()) || (await followSummaryLink())) return;
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    await page.goBack({ waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => null);
-    if (!isWellsFargoOrigin(page.url())) break;
-    if (
-      await heading
-        .waitFor({ state: 'visible', timeout: 5_000 })
-        .then(() => true)
-        .catch(() => false)
-    ) {
-      return;
-    }
-    if (await link.isVisible().catch(() => false)) {
-      await link.click();
-      await heading.waitFor({ state: 'visible', timeout: 30_000 }).catch(() => {
-        throw new Error('Wells Fargo account summary did not load');
-      });
-      return;
-    }
+    if (URL.parse(page.url())?.origin !== accountSummaryOrigin) break;
+    await page.goBack({ waitUntil: 'domcontentloaded', timeout: 10_000 }).catch(() => null);
+    if (URL.parse(page.url())?.origin !== accountSummaryOrigin) break;
+    if ((await summaryIsVisible(5_000)) || (await followSummaryLink())) return;
   }
-  await page.goto(ACCOUNT_SUMMARY_URL, { waitUntil: 'domcontentloaded', timeout: 30_000 });
-  await heading.waitFor({ state: 'visible', timeout: 30_000 }).catch(() => {
-    throw new Error('Wells Fargo account summary did not load');
-  });
+  const destinations = new Set([
+    accountSummaryUrls.get(page) ?? ACCOUNT_SUMMARY_URL,
+    ACCOUNT_SUMMARY_URL,
+  ]);
+  for (const destination of destinations) {
+    await page
+      .goto(destination, { waitUntil: 'domcontentloaded', timeout: 30_000 })
+      .catch(() => null);
+    if (await summaryIsVisible(15_000)) return;
+  }
+  throw new Error('Wells Fargo account summary did not load');
 }
 
 export async function discoverWellsFargoAccounts(page: Page): Promise<WellsFargoRemoteAccount[]> {
