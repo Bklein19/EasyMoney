@@ -1287,53 +1287,59 @@ export async function locateWellsFargoStatementControls(frame: Frame, statementD
   );
 }
 
-async function closeWellsFargoBlockingStatementViewer(
+async function closeWellsFargoStatementViewer(
   frame: Frame,
-  control: Locator,
   pageUrl: string,
+  statementDate?: string,
 ): Promise<boolean> {
-  const marker = 'data-easymoney-wf-blocking-viewer';
-  const viewer = frame.locator(`[${marker}]`);
+  const pageOrigin = new URL(pageUrl).origin;
+  if (!URL.canParse(frame.url()) || new URL(frame.url()).origin !== pageOrigin) return false;
+
+  const viewer = frame.locator(visibleStatementDialog);
   try {
-    const urls = await control.evaluate(
-      (element, { selector, marker }) => {
-        const bounds = element.getBoundingClientRect();
-        // Match the center of the visible portion of the target, as after scrolling for a click.
-        const x = (Math.max(0, bounds.left) + Math.min(innerWidth, bounds.right)) / 2;
-        const y = (Math.max(0, bounds.top) + Math.min(innerHeight, bounds.bottom)) / 2;
-        const hit = document.elementFromPoint(x, y);
-        const dialog = hit?.closest(selector);
-        if (!dialog || dialog.contains(element)) return [];
-        const urls = [...dialog.querySelectorAll('iframe[src], embed[src], object[data]')]
-          .filter(
-            (candidate) =>
-              candidate.getClientRects().length > 0 &&
-              getComputedStyle(candidate).visibility === 'visible',
-          )
-          .map(
-            (candidate) => candidate.getAttribute('src') ?? candidate.getAttribute('data') ?? '',
-          );
-        if (urls.length) dialog.setAttribute(marker, '');
-        return urls;
-      },
-      { selector: statementDialogSelector, marker },
-      { timeout: 1_000 },
-    );
-    if (!urls.some((url) => wellsFargoStatementDocumentUrl(url, pageUrl))) return false;
-    const close = viewer.getByRole('button', {
-      name: /^close(?: (?:statement|document|dialog|preview))?$/i,
-    });
+    if ((await viewer.count()) !== 1) return false;
+    const documents = await viewer
+      .locator(':is(iframe[src], embed[src], object[data]):visible')
+      .evaluateAll(
+        (elements, origin) =>
+          elements.flatMap((element) => {
+            if (location.origin !== origin) return [];
+            const source = element.getAttribute('src') ?? element.getAttribute('data');
+            if (!source || !URL.canParse(source, document.baseURI)) return [];
+            const url = new URL(source, document.baseURI);
+            return url.origin === origin && !url.username && !url.password ? [url.href] : [];
+          }),
+        pageOrigin,
+      );
+    const title = viewer
+      .getByText(/^Statement \d{1,2}\/\d{1,2}\/\d{2,4} \([^()]*\bPDF\)$/i)
+      .filter({ visible: true });
+    const statementTitle =
+      (await title.count()) === 1 ? await title.textContent({ timeout: 1_000 }) : null;
+    if (statementDate && statementTitle && wellsFargoDateFromText(statementTitle) !== statementDate)
+      return false;
+    const knownDocument = documents.some((url) => wellsFargoStatementDocumentUrl(url, pageUrl));
+    const titledPreview =
+      statementTitle &&
+      documents.some((source) => {
+        const url = new URL(source);
+        return (
+          url.protocol === 'blob:' ||
+          (url.protocol === 'https:' && url.pathname.startsWith('/edocs/'))
+        );
+      });
+    if (!knownDocument && !titledPreview) return false;
+
+    const close = viewer
+      .getByRole('button', {
+        name: /^(?:close(?: (?:the )?(?:statement(?: preview)?|document|dialog|modal|preview|PDF))?|[×✕])$/i,
+      })
+      .filter({ visible: true });
     if ((await close.count()) !== 1) return false;
     await close.click({ timeout: 1_000 });
     return true;
   } catch {
     return false;
-  } finally {
-    await viewer
-      .evaluateAll((dialogs, attribute) => {
-        for (const dialog of dialogs) dialog.removeAttribute(attribute);
-      }, marker)
-      .catch(() => {});
   }
 }
 
@@ -1731,7 +1737,7 @@ export async function captureWellsFargoStatementRequest(
         if (clickBlocker === 'intercepted' && awaitingRequest()) {
           if (!triedViewer) {
             triedViewer = true;
-            if (await closeWellsFargoBlockingStatementViewer(match.frame, match.control, pageUrl)) {
+            if (await closeWellsFargoStatementViewer(match.frame, pageUrl)) {
               resolutionDeadline = Math.max(resolutionDeadline, Date.now() + 5_000);
               continue;
             }
@@ -1936,8 +1942,9 @@ export async function captureWellsFargoStatementRequest(
       await page.waitForTimeout(250).catch(() => {});
     }
   })();
+  let captured = false;
   try {
-    return await Promise.race([
+    const result = await Promise.race([
       observedRequest,
       click.then(
         () =>
@@ -1970,6 +1977,8 @@ export async function captureWellsFargoStatementRequest(
           }),
       ),
     ]);
+    captured = true;
+    return result;
   } finally {
     captureFinished = true;
     if (timeout) clearTimeout(timeout);
@@ -2001,6 +2010,11 @@ export async function captureWellsFargoStatementRequest(
           ]),
         ),
     );
+    if (captured && !page.isClosed()) {
+      for (const frame of page.frames()) {
+        if (await closeWellsFargoStatementViewer(frame, pageUrl, statementDate)) break;
+      }
+    }
     if (!(await restoreWellsFargoStatementPage(page, pageUrl))) {
       throw new Error('Wells Fargo statement page could not be restored after request capture');
     }

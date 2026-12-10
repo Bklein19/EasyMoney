@@ -75,9 +75,14 @@ test('clicks the discovered statement action even when the date is not an anchor
   }
 }, 15_000);
 
-test.each([true, false])(
-  'resumes the statement click after a blocking dialog (verified preview=%s)',
-  async (verifiedPreview) => {
+test.each([
+  ['/edocs/documents/retrieve/fixture-preview', 'Preview', 0],
+  ['/edocs/fixture-viewer', 'Statement 08/13/26 (588K, PDF)', 0],
+  ['/edocs/fixture-prompt', 'Please review this notice', 1],
+  ['https://external.invalid/edocs/fixture-viewer', 'Statement 08/13/26 (588K, PDF)', 1],
+] as const)(
+  'resumes a click blocked by %s with title "%s" (%i prompts)',
+  async (previewSource, title, expectedPrompts) => {
     const browser = await chromium.launch({ channel: 'chrome', headless: true });
     try {
       const page = await browser.newPage();
@@ -95,9 +100,11 @@ test.each([true, false])(
           <div class="statement-row"><span>Sep. 13, 2026</span>
             <button onclick="fetch('/fixture-download')">Download PDF</button>
           </div>
-          <div role="dialog" style="position:fixed;inset:0;background:white">
-            <button onclick="this.parentElement.remove()">Close statement</button>
-            <iframe src="${verifiedPreview ? '/edocs/documents/retrieve/fixture-preview' : '/ordinary-dialog-content'}"></iframe>
+          <div id="backdrop" style="position:fixed;inset:0;background:white"></div>
+          <div role="dialog" style="position:fixed;inset:25%;background:white">
+            <h2>${title}</h2>
+            <button onclick="this.parentElement.remove();document.getElementById('backdrop').remove()">Close statement</button>
+            <iframe src="${previewSource}"></iframe>
           </div>`,
         });
       });
@@ -117,13 +124,61 @@ test.each([true, false])(
       );
       expect(capture.request.url).toBe(origin + '/fixture-download');
       expect(wellsFargoStatementBodyFromApiResponse(capture.capturedResponse).toString()).toBe(pdf);
-      expect(prompts).toBe(verifiedPreview ? 0 : 1);
+      expect(prompts).toBe(expectedPrompts);
     } finally {
       await browser.close();
     }
   },
   20_000,
 );
+
+test('closes a PDF preview after capture before moving on to the next statement', async () => {
+  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  try {
+    const page = await browser.newPage();
+    const origin = 'https://connect.secure.wellsfargo.com';
+    const pdf = '%PDF-1.4\n% Synthetic statement bytes\n%%EOF\n';
+    await page.route('**/*', async (route) => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.startsWith('/fixture-download/')) {
+        return route.fulfill({ contentType: 'application/pdf', body: pdf });
+      }
+      return route.fulfill({
+        contentType: 'text/html',
+        body: `
+          <div class="statement-row"><span>Sep. 13, 2026</span>
+            <button onclick="openStatement('09/13/26', 'september')">View PDF</button>
+          </div>
+          <div class="statement-row"><span>Oct. 13, 2026</span>
+            <button onclick="openStatement('10/13/26', 'october')">View PDF</button>
+          </div>
+          <script>
+            function openStatement(date, key) {
+              const viewer = document.createElement('dialog');
+              const preview = URL.createObjectURL(new Blob([${JSON.stringify(pdf)}], { type: 'application/pdf' }));
+              viewer.innerHTML = '<h2>Statement ' + date + ' (588K, PDF)</h2><button aria-label="Close PDF">×</button><embed src="' + preview + '" type="application/pdf">';
+              viewer.querySelector('button').onclick = () => { viewer.remove(); URL.revokeObjectURL(preview); };
+              document.body.append(viewer);
+              viewer.showModal();
+              fetch('/fixture-download/' + key);
+            }
+          </script>`,
+      });
+    });
+    await page.goto(origin + '/fixture-statements');
+    for (const [date, key] of [
+      ['2026-09-13', 'september'],
+      ['2026-10-13', 'october'],
+    ] as const) {
+      const capture = await captureWellsFargoStatementRequest(page, date, 'fixture');
+      expect(capture.request.url).toBe(`${origin}/fixture-download/${key}`);
+      expect(wellsFargoStatementBodyFromApiResponse(capture.capturedResponse).toString()).toBe(pdf);
+      expect(await page.getByRole('dialog').count()).toBe(0);
+    }
+  } finally {
+    await browser.close();
+  }
+}, 20_000);
 
 test('Wells Fargo progress reports PII-free elapsed phase timing', () => {
   const events: WellsFargoProgressEvent[] = [];
