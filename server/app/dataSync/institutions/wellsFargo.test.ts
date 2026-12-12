@@ -1796,3 +1796,54 @@ test.each(['pdf', 'login', 'timeout'] as const)(
     expect(calls).toBe(1);
   },
 );
+
+test('intercepted Wells Fargo document POST keeps the exact body with the shared HTTP client', async () => {
+  const origin = 'https://connect.secure.wellsfargo.com';
+  const url = origin + '/edocs/documents/retrieve/synthetic';
+  const body = Buffer.from([0, 17, 204, 236, 255]);
+  let posted: { method: string; data: Buffer; headers: Record<string, string> } | undefined;
+  const page = {
+    url: () => origin + '/edocs/statements',
+    request: {
+      fetch: async (_destination: string, options: typeof posted) => {
+        posted = options;
+        return {
+          status: () => 200,
+          statusText: () => '',
+          url: () => url,
+          headersArray: () => [{ name: 'content-type', value: 'application/pdf' }],
+          body: async () => Buffer.from('%PDF-1.7\nSynthetic statement\n%%EOF\n'),
+          dispose: async () => {},
+        };
+      },
+    },
+  } as unknown as Parameters<typeof wellsFargoArtifactResponse>[0];
+  const response = await wellsFargoArtifactResponse(page, 'statement', {
+    url,
+    method: 'POST',
+    bodyBase64: body.toString('base64'),
+    headers: { 'content-type': 'application/octet-stream', cookie: 'fixture' },
+  });
+  expect(response.transport).toBe('authenticated-http');
+  expect(posted).toMatchObject({
+    method: 'POST',
+    data: body,
+    headers: { 'content-type': 'application/octet-stream', origin },
+  });
+  expect(posted?.headers.cookie).toBeUndefined();
+});
+
+test('Wells Fargo rejects reuse of a one-time document link across dates before downloading', () => {
+  const url = 'https://connect.secure.wellsfargo.com/edocs/documents/retrieve/fixture';
+  const statement = { date: '2026-02-28', request: { url, method: 'GET' as const } };
+  expect(
+    selectWellsFargoStatements([statement, statement], '2026-01-01', '2026-02-28'),
+  ).toHaveLength(1);
+  expect(() =>
+    selectWellsFargoStatements(
+      [statement, { date: '2026-01-31', request: { url: url + '#page=2', method: 'GET' } }],
+      '2026-01-01',
+      '2026-02-28',
+    ),
+  ).toThrow('different statement dates');
+});

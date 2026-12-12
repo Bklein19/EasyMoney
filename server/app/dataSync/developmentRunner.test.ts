@@ -74,6 +74,7 @@ test('development runner reuses a private plan without persisting identifiers', 
             accountCount: 1,
             accountId: 71,
             last4: '9876',
+            transport: 'private-value',
             url: 'https://private.example.test/account/9876',
           },
         });
@@ -84,6 +85,7 @@ test('development runner reuses a private plan without persisting identifiers', 
             step: 'statement-validation',
             status: 'completed',
             artifactKind: 'statement',
+            transport: 'authenticated-http',
             parserValidated: true,
             transactionCount: 3,
             balanceCount: 1,
@@ -112,6 +114,8 @@ test('development runner reuses a private plan without persisting identifiers', 
   expect(result.parserValidationCount).toBe(1);
   const resultPath = join(root, 'wells-fargo', 'safe-run', 'result.json');
   const persisted = await readFile(resultPath, 'utf8');
+  expect(persisted).toContain('authenticated-http');
+  expect(persisted).not.toContain('private-value');
   expect(persisted).not.toContain('Private Person');
   expect(persisted).not.toContain('9876');
   expect(persisted).not.toContain('private-person-checking');

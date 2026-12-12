@@ -12,7 +12,6 @@ import {
   browserNativeResponseBody,
   browserNativeResponseOk,
   runBrowserNativeRequest,
-  runBrowserNativeRouteRequest,
   safeBrowserRequestHeaders,
   type BrowserNativeResponse,
 } from '../browserRequest.ts';
@@ -38,7 +37,7 @@ const AUTHENTICATION_PROBE_TIMEOUT_MS = 10_000;
 export type WellsFargoAccountKind = 'checking' | 'savings' | 'credit-card';
 export type WellsFargoArtifactKind = 'activity' | 'statement';
 export type WellsFargoProgressStatus = 'started' | 'waiting' | 'completed' | 'skipped' | 'failed';
-type WellsFargoDownloadTransport = 'authenticated-http' | 'browser-http';
+type WellsFargoDownloadTransport = 'authenticated-http' | 'browser-http' | 'browser-capture';
 
 export interface WellsFargoAccountIdentity {
   kind: WellsFargoAccountKind;
@@ -595,6 +594,7 @@ export function selectWellsFargoStatements(
 ): WellsFargoStatementCandidate[] {
   assertDateRange(from, through);
   const byDate = new Map<string, WellsFargoStatementCandidate>();
+  const dateByLink = new Map<string, string>();
   const requestIdentity = (request: WellsFargoApiRequest) =>
     JSON.stringify({
       url: request.url,
@@ -616,6 +616,13 @@ export function selectWellsFargoStatements(
     }
     if (candidate.request.method !== 'GET' && candidate.request.method !== 'POST') {
       throw new Error('Wells Fargo statement metadata used an unsupported document method');
+    }
+    if (!candidate.capturedResponse && candidate.request.method === 'GET') {
+      destination.hash = '';
+      const prior = dateByLink.get(destination.href);
+      if (prior && prior !== candidate.date)
+        throw new Error('Wells Fargo assigned a single document link to different statement dates');
+      dateByLink.set(destination.href, candidate.date);
     }
     const normalized = {
       ...candidate,
@@ -1726,23 +1733,10 @@ export async function captureWellsFargoStatementRequest(
     }
     try {
       const capturedRequest = await captureRequest(request);
-      const response = await runBrowserNativeRouteRequest(page, route, 30_000);
-      const capturedResponse = wellsFargoCapturedStatementResponse(
-        {
-          status: response.status,
-          url: response.url,
-          headers: response.headers,
-          redirected: response.redirected,
-        },
-        browserNativeResponseBody(response),
-        pageUrl,
-      );
+      // This route has not been sent yet. Consume it exactly once using the
+      // shared authenticated client, preserving any server-generated POST bytes.
+      const capturedResponse = await fetchWellsFargoStatement(page, capturedRequest);
       await route.abort('blockedbyclient');
-      if (!capturedResponse) {
-        throw new Error(
-          `Wells Fargo statement browser request did not return a PDF (status=${response.status})`,
-        );
-      }
       claim.resolve({ request: capturedRequest, capturedResponse });
     } catch (error) {
       claim.reject(error instanceof Error ? error : new Error(String(error)));
@@ -2742,22 +2736,26 @@ async function fetchWellsFargoStatement(page: Page, request: WellsFargoApiReques
   const url = wellsFargoStatementDocumentUrl(request.url, page.url());
   if (
     !url ||
-    request.method !== 'GET' ||
+    !['GET', 'POST'].includes(request.method) ||
     request.body !== undefined ||
-    request.bodyBase64 !== undefined
+    (request.method === 'GET' && request.bodyBase64 !== undefined)
   ) {
     throw new Error('Wells Fargo statement link was not a verified document request');
   }
   // Statement links are single-use. A transport failure must never cause a replay.
   const direct = await runAuthenticatedHttpRequest(page, {
     url,
-    method: 'GET',
+    method: request.method,
     maxRedirects: 0,
     timeoutMs: 30_000,
     headers: {
       accept: 'application/pdf, application/octet-stream, application/json',
       referer: page.url(),
+      ...request.headers,
     },
+    ...(request.bodyBase64 !== undefined
+      ? { body: Buffer.from(request.bodyBase64, 'base64') }
+      : {}),
   }).catch(() => {
     throw new Error(
       'Wells Fargo could not retrieve the statement. Refresh the connection to get a new link.',
@@ -2861,7 +2859,7 @@ async function downloadWellsFargoArtifact(
     ...plan,
     path,
     byteLength: body.length,
-    ...(response.transport && { transport: response.transport }),
+    transport: response.transport ?? 'browser-capture',
   };
 }
 

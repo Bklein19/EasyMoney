@@ -41,6 +41,7 @@ export interface SafeConnectorDevelopmentEvent {
   status?: string;
   accountKind?: string;
   artifactKind?: string;
+  transport?: 'authenticated-http' | 'browser-http' | 'browser-capture';
   accountCount?: number;
   discoveredAccountCount?: number;
   artifactCount?: number;
@@ -138,6 +139,12 @@ function safeEvent(event: Parameters<SyncReporter>[0]): SafeConnectorDevelopment
     if (value !== undefined) safe[key] = value;
   }
   if (data.parserValidated === true) safe.parserValidated = true;
+  if (
+    data.transport === 'authenticated-http' ||
+    data.transport === 'browser-http' ||
+    data.transport === 'browser-capture'
+  )
+    safe.transport = data.transport;
   if (WINDOW_DELIVERY_DIAGNOSTIC.test(event.message)) {
     safe.diagnostic = event.message;
   } else if (event.type === 'warning' || event.type === 'error') {
