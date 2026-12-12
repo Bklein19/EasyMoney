@@ -115,10 +115,14 @@ Notes:
   before replacing those controls. Statement account and period selection still
   generate the list requests. Verify how their account, period and document
   keys correspond to the summary and dated PDFs before replacing the picker.
-- The December 2026 live harness validated three activity files and five PDFs
-  before statement account switching failed. The subsequent timeout prevented
-  live verification of the picker and transport changes. Recheck a full run
-  before claiming button readiness.
+- A December 2026 production harness run validated every planned CSV and PDF
+  through authenticated HTTP, including statements across account switches.
+  No logout request was observed while closing Chrome. The next browser's
+  summary request redirected to session timeout and then logout. The first
+  run skipped its final session save because the statement center lacked the
+  summary header. Only allow that page's account selector to support a final
+  save after successful statement validation. Test immediate reuse separately
+  from successful downloads, keeping the initial summary URL for resume.
 
 ## Vanguard
 

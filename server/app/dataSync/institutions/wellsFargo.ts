@@ -790,8 +790,8 @@ const expiredWellsFargoPages = new WeakSet<Page>();
 
 // Runs in Chrome. Probes return immediately on sign-out, while the interactive
 // login waiter keeps waiting for a new authenticated page.
-function wellsFargoAuthenticationState(waitForLogin: boolean) {
-  const signedOut = waitForLogin ? null : 'login-required';
+function wellsFargoAuthenticationState(mode: 'interactive' | 'probe' | 'statement-checkpoint') {
+  const signedOut = mode === 'interactive' ? null : 'login-required';
   if (
     !/(?:^|\.)wellsfargo\.com$/i.test(location.hostname) ||
     /\/(?:sign[-_]?(?:off|out)|log[-_]?(?:off|out)|session[-_]?(?:timeout|expired))(?:\/|$)/i.test(
@@ -825,6 +825,14 @@ function wellsFargoAuthenticationState(waitForLogin: boolean) {
     )
   )
     return signedOut;
+  // The statement center lacks the summary header. Only the final checkpoint
+  // after successful statement validation can use its visible account selector.
+  if (
+    mode === 'statement-checkpoint' &&
+    location.origin === 'https://connect.secure.wellsfargo.com' &&
+    /^\/edocs\/(?:start|home)(?:\/|$)/.test(location.pathname)
+  )
+    return 'statement-page';
   return labels('h1, h2, a').some((text) => /^(?:Account Summary|Sign Off|Sign Out)$/i.test(text))
     ? 'authenticated'
     : null;
@@ -833,17 +841,22 @@ function wellsFargoAuthenticationState(waitForLogin: boolean) {
 export async function isWellsFargoAuthenticatedPage(
   page: Page,
   timeoutMs = AUTHENTICATION_PROBE_TIMEOUT_MS,
+  mode: 'probe' | 'statement-checkpoint' = 'probe',
 ): Promise<boolean> {
   if (expiredWellsFargoPages.has(page) || !isWellsFargoOrigin(page.url())) return false;
 
   const deadline = Date.now() + Math.max(1, timeoutMs);
   for (let attempt = 0; ; attempt += 1) {
     try {
-      const state = await page.waitForFunction(wellsFargoAuthenticationState, false, {
+      const state = await page.waitForFunction(wellsFargoAuthenticationState, mode, {
         timeout: Math.max(1, deadline - Date.now()),
       });
       try {
-        return (await state.jsonValue()) === 'authenticated';
+        const result = await state.jsonValue();
+        if (result === 'statement-page') {
+          return (await wellsFargoStatementAccountSelector(page).count()) === 1;
+        }
+        return result === 'authenticated';
       } finally {
         await state.dispose();
       }
@@ -866,7 +879,7 @@ export async function waitUntilWellsFargoAuthenticated(
   page: Page,
   timeoutMs: number,
 ): Promise<void> {
-  const state = await page.waitForFunction(wellsFargoAuthenticationState, true, {
+  const state = await page.waitForFunction(wellsFargoAuthenticationState, 'interactive' as const, {
     timeout: timeoutMs,
   });
   await state.dispose();
@@ -2199,11 +2212,12 @@ async function openWellsFargoStatements(page: Page): Promise<void> {
   await control.click();
 }
 
+function wellsFargoStatementAccountSelector(page: Page) {
+  return page.getByRole('combobox', { name: /account/i }).filter({ visible: true });
+}
+
 export async function openWellsFargoStatementAccounts(page: Page) {
-  const accountCombobox = page
-    .getByRole('combobox', { name: /account/i })
-    .filter({ visible: true })
-    .first();
+  const accountCombobox = wellsFargoStatementAccountSelector(page).first();
   await accountCombobox.waitFor({ state: 'visible', timeout: 15_000 }).catch(() => {
     throw new Error('Wells Fargo statement account selector did not load');
   });
@@ -3256,6 +3270,7 @@ export function buildWellsFargoBrowserProgram(
           });
         }
       }
+      if (artifacts.some(artifact => artifact.kind === 'statement')) bindings.statementsValidated?.(page);
       report({
         step: 'sync', status: 'completed', message: 'Wells Fargo downloads are ready for review',
         accountCount: accounts.length,
@@ -3323,6 +3338,7 @@ export async function runWellsFargoSync(
   validateWellsFargoSyncAccounts(config.accounts);
   const outputDir = resolve(config.outputDir);
   await mkdir(outputDir, { recursive: true, mode: 0o700 });
+  let completedStatementPage: Page | undefined;
   const result = await runInstitutionBrowserProgram<BrowserResult>(
     {
       name: config.session ?? DEFAULT_SESSION,
@@ -3337,10 +3353,20 @@ export async function runWellsFargoSync(
     buildWellsFargoBrowserProgram(config),
     {
       completionDescription: 'Wells Fargo downloads are ready for review.',
-      isAuthenticated: isWellsFargoAuthenticatedPage,
+      isAuthenticated: (page) =>
+        isWellsFargoAuthenticatedPage(
+          page,
+          AUTHENTICATION_PROBE_TIMEOUT_MS,
+          page === completedStatementPage ? 'statement-checkpoint' : 'probe',
+        ),
       waitUntilAuthenticated: waitUntilWellsFargoAuthenticated,
       onProgress: (message) => onProgress(wellsFargoBrowserWindowProgress(message)),
-      programBindings: (headless) => wellsFargoBrowserBindings(outputDir, onProgress, headless),
+      programBindings: (headless) => ({
+        ...wellsFargoBrowserBindings(outputDir, onProgress, headless),
+        statementsValidated: (page: Page) => {
+          completedStatementPage = page;
+        },
+      }),
     },
   );
   if (result.status === 'login-required') {

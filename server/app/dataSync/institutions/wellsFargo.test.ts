@@ -1729,6 +1729,9 @@ test('Wells Fargo finishes activity before opening one statement session for all
         return plan;
       },
       validateArtifact: async (artifact: unknown) => artifact,
+      statementsValidated: () => {
+        steps.push('checkpoint ready');
+      },
       openStatements: async () => {
         steps.push('open statements');
       },
@@ -1748,6 +1751,7 @@ test('Wells Fargo finishes activity before opening one statement session for all
     'open statements',
     'statement 1',
     'statement 2',
+    'checkpoint ready',
   ]);
   expect(result.unavailable).toEqual([
     { accountId: 3, kind: 'statement', account: { kind: 'savings', last4: '1003' } },
@@ -2020,6 +2024,38 @@ test('Wells Fargo ignores stale signed-in navigation on logout and waits for a f
     await expect(waitUntilWellsFargoAuthenticated(page, 200)).rejects.toThrow(/timeout/i);
     await page.goto(origin + '/accounts/start');
     await waitUntilWellsFargoAuthenticated(page, 1000);
+  } finally {
+    await browser.close();
+  }
+}, 10000);
+
+test('Wells Fargo saves the final statement session only after verified downloads on the bank statement page', async () => {
+  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  try {
+    const page = await browser.newPage();
+    const origin = 'https://connect.secure.wellsfargo.com';
+    const body = '<button role="combobox" aria-label="Account">Checking ending in 1234</button>';
+    await page.route('**/*', (route) => route.fulfill({ contentType: 'text/html', body }));
+    const checkpoint = () => isWellsFargoAuthenticatedPage(page, 300, 'statement-checkpoint');
+    for (const path of ['/edocs/start', '/edocs/home/statements']) {
+      await page.goto(origin + path);
+      expect(await isWellsFargoAuthenticatedPage(page, 200)).toBe(false);
+      expect(await checkpoint()).toBe(true);
+      await page.setContent('<select aria-label="Year"><option>2026</option></select>');
+      expect(await checkpoint()).toBe(false);
+      await page.setContent(body + '<h1>You have been signed off</h1>');
+      expect(await checkpoint()).toBe(false);
+      await page.setContent(body + '<input type="password">');
+      expect(await checkpoint()).toBe(false);
+    }
+    for (const url of [
+      origin + '/accounts/start',
+      'https://other.wellsfargo.com/edocs/home',
+      origin + '/edocs/start/logout',
+    ]) {
+      await page.goto(url);
+      expect(await checkpoint()).toBe(false);
+    }
   } finally {
     await browser.close();
   }
