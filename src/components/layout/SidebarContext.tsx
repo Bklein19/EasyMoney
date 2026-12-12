@@ -34,8 +34,9 @@ export function SidebarAccountList({
 }: {
   accounts: (PickerAccount & { status?: string; accountHolder?: string | null })[];
   value: number[] | undefined;
-  onChange: (value: number[]) => void;
+  onChange: (value: number[] | undefined) => void;
 }) {
+  const visible = accounts.filter((account) => account.status !== 'archived');
   return (
     <SidebarContent>
       <section aria-label="Accounts" className="sidebar-context-section">
@@ -44,21 +45,14 @@ export function SidebarAccountList({
         </h2>
         <AccountPicker
           selectionMode="multiple"
-          accounts={accounts
-            .filter((account) => account.status !== 'archived')
-            .map((account) => ({
-              ...account,
-              account_holder: account.accountHolder ?? account.account_holder,
-            }))}
-          selectedIds={
-            new Set(
-              value ??
-                accounts
-                  .filter((account) => account.status !== 'archived')
-                  .map((account) => account.id),
-            )
+          accounts={visible.map((account) => ({
+            ...account,
+            account_holder: account.accountHolder ?? account.account_holder,
+          }))}
+          selectedIds={new Set(value ?? visible.map((account) => account.id))}
+          onChange={(ids) =>
+            onChange(visible.every((account) => ids.has(account.id)) ? undefined : [...ids])
           }
-          onChange={(ids) => onChange([...ids])}
         />
       </section>
     </SidebarContent>

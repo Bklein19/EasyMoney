@@ -114,6 +114,22 @@ export function AccountPicker(props: AccountPickerProps) {
         }
       }}
     >
+      {props.selectionMode === 'multiple' && variant === 'owner-groups' && accounts.length > 0 && (
+        <button
+          type="button"
+          className="account-picker-all"
+          aria-pressed={allIds.every((id) => selectedIds.has(id))}
+          onClick={() => {
+            setLastClickedId(null);
+            props.onChange(new Set(allIds));
+          }}
+        >
+          <span>All accounts</span>
+          <span>
+            {allIds.filter((id) => selectedIds.has(id)).length} of {allIds.length}
+          </span>
+        </button>
+      )}
       {props.selectionMode === 'single' && (
         <button
           type="button"
@@ -129,15 +145,17 @@ export function AccountPicker(props: AccountPickerProps) {
         <div className="account-filter account-filter--owner-groups">
           {ownerGroups.map(([owner, ownerAccounts]) => (
             <section className="account-owner-group" key={owner} aria-label={owner}>
-              <h3 className="account-owner-group__header">
-                <span>{owner}</span>
-                {props.selectionMode === 'multiple' && (
-                  <span className="account-owner-count">
-                    {ownerAccounts.filter((account) => selectedIds.has(account.id)).length}/
-                    {ownerAccounts.length}
-                  </span>
-                )}
-              </h3>
+              {(ownerGroups.length > 1 || owner !== 'No owner') && (
+                <h3 className="account-owner-group__header">
+                  <span>{owner}</span>
+                  {props.selectionMode === 'multiple' && (
+                    <span className="account-owner-count">
+                      {ownerAccounts.filter((account) => selectedIds.has(account.id)).length}/
+                      {ownerAccounts.length}
+                    </span>
+                  )}
+                </h3>
+              )}
               <div className="account-owner-group__list">
                 {ownerAccounts.map((account) => (
                   <button

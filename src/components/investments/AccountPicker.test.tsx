@@ -56,3 +56,21 @@ test('single selection uses the same grouped rows with an explicit All accounts 
   expect(all.indexOf('aria-pressed="true"')).toBeLessThan(all.indexOf('All accounts'));
   expect(selected.indexOf('aria-pressed="true"')).toBeGreaterThan(selected.indexOf('All accounts'));
 });
+
+test('multiple selection exposes a way back to all accounts without a keyboard', () => {
+  const html = renderToStaticMarkup(
+    <AccountPicker
+      selectionMode="multiple"
+      accounts={[
+        { id: 1, name: 'Checking' },
+        { id: 2, name: 'Savings' },
+      ]}
+      selectedIds={new Set([2])}
+      onChange={() => {}}
+    />,
+  );
+  expect(html).toContain('class="account-picker-all" aria-pressed="false"');
+  expect(html).toContain('All accounts');
+  expect(html).toContain('1 of 2');
+  expect(html).not.toContain('>No owner<');
+});

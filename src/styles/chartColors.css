@@ -9,8 +9,8 @@
   --tooltip-bg: var(--bg-elevated);
   --tooltip-border: var(--glass-border-hover);
   /* Alternate warm/cool hues; do not tint every series toward the UI accent. */
-  --data-income: #81c58a;
-  --data-expense: #ec8c75;
+  --data-income: #52cbb1;
+  --data-expense: #ff9978;
   --data-investment: #e9ba64;
   --data-series-0: #7daaf5;
   --data-series-1: #e9ba64;
@@ -43,8 +43,8 @@
 
 @media (prefers-color-scheme: light) {
   :root {
-    --data-income: #337d47;
-    --data-expense: #b74b32;
+    --data-income: #098573;
+    --data-expense: #d66c49;
     --data-investment: #a36b0d;
     --data-series-0: #3265ad;
     --data-series-1: #a36b0d;

@@ -24,7 +24,11 @@ import {
   ChartColumnIncreasing,
   Activity,
   LineChart,
-  Wallet,
+  Banknote,
+  PanelLeftClose,
+  PanelLeftOpen,
+  X,
+  DatabaseBackup,
   PiggyBank,
   Landmark,
   Tags,
@@ -87,6 +91,11 @@ const Sidebar = ({
   onReportAccountSelectionChange,
 }: SidebarProps) => {
   const location = useLocation();
+  useEffect(() => {
+    if (isMobileOpen) onClose();
+    // Close on navigation from portaled links too, while allowing account selection.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.key]);
   const coverage = useQuery({ ...trpc.dataFreshness.report.queryOptions(), staleTime: 60_000 });
   const importAttention = importAttentionMessage(coverage.data?.accounts, coverage.isError);
   const categorization = useQuery({
@@ -178,7 +187,7 @@ const Sidebar = ({
     { path: '/accounts', label: 'Accounts', icon: WalletCards },
     { path: '/categories', label: 'Categories', icon: Tags },
     { path: '/budgeting', label: 'Budgeting', icon: PiggyBank },
-    { path: '/backups', label: 'Backups', icon: WalletCards },
+    { path: '/backups', label: 'Backups', icon: DatabaseBackup },
     { path: '/debug/palette', label: 'Color palette', icon: Settings2 },
     { path: '/net-worth', label: 'Net Worth', icon: ChartNoAxesCombined },
     { path: '/performance', label: 'Performance', icon: LineChart },
@@ -303,7 +312,8 @@ const Sidebar = ({
 
       <div
         ref={sidebarRef}
-        className={`sidebar ${isMobileOpen ? 'mobile-open' : ''} ${isCollapsed ? 'sidebar--collapsed' : ''} ${isPeekOpen ? 'sidebar--peek' : ''}`}
+        id="navigation"
+        className={`sidebar ${isMobileOpen ? 'mobile-open' : ''} ${isCollapsed && !isMobileOpen ? 'sidebar--collapsed' : ''} ${isPeekOpen ? 'sidebar--peek' : ''}`}
       >
         <div
           className="sidebar-compact-title electrobun-webkit-app-region-drag"
@@ -321,10 +331,7 @@ const Sidebar = ({
             brand.classList.toggle('is-docked', motion.docked);
           }}
         >
-          <div
-            className="sidebar-header electrobun-webkit-app-region-drag"
-            onContextMenu={showContextMenu}
-          >
+          <div className="sidebar-header" onContextMenu={showContextMenu}>
             <div
               ref={brandRef}
               style={
@@ -337,12 +344,28 @@ const Sidebar = ({
               className="sidebar-brand electrobun-webkit-app-region-drag"
             >
               <div className="sidebar-brand-icon">
-                <Wallet size={18} />
+                <Banknote size={21} strokeWidth={1.9} />
               </div>
-              <span className="sidebar-brand-text">Easymoney</span>
+              <span className="sidebar-brand-text">EasyMoney</span>
+            </div>
+            <div className="sidebar-tools">
+              <button
+                className="btn btn--ghost btn--icon sidebar-hide"
+                aria-label={isCollapsed ? 'Show sidebar' : 'Collapse sidebar'}
+                title={isCollapsed ? 'Show sidebar' : 'Collapse sidebar'}
+                onClick={() => onCollapsedChange?.(!isCollapsed)}
+              >
+                {isCollapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
+              </button>
+              <button
+                className="btn btn--ghost btn--icon sidebar-dismiss"
+                aria-label="Close navigation"
+                onClick={onClose}
+              >
+                <X size={19} />
+              </button>
             </div>
           </div>
-
           <nav className="sidebar-nav" aria-label="Main navigation" onContextMenu={showContextMenu}>
             {primaryItems.map((item) => (
               <div className="sidebar-nav-item" key={item.path}>
@@ -367,7 +390,7 @@ const Sidebar = ({
                           : undefined
                   }
                 >
-                  <item.icon size={20} className="sidebar-link-icon" />
+                  <item.icon size={18} className="sidebar-link-icon" />
                   <span className="sidebar-link-label">{item.label}</span>
                   {item.path === '/transactions' && uncategorizedCount > 0 && (
                     <span className="sidebar-count-badge" aria-hidden="true">
@@ -385,7 +408,7 @@ const Sidebar = ({
                 className={`sidebar-link ${activeOverflow ? 'active' : ''}`}
                 title="More pages"
               >
-                <Ellipsis size={20} />
+                <Ellipsis size={18} />
                 <span className="sidebar-link-label">{activeOverflow?.label ?? 'More'}</span>
                 {!preferences.visible.includes('/import') && importAttention && (
                   <span className="sidebar-import-indicator" title={importAttention} />
@@ -600,9 +623,6 @@ const Sidebar = ({
                   <Link to="/accounts" onClick={onClose}>
                     Accounts
                   </Link>
-                  <span>
-                    {selectedReportAccountIds.size} of {reportAccounts.length}
-                  </span>
                 </div>
                 <AccountPicker
                   selectionMode="multiple"

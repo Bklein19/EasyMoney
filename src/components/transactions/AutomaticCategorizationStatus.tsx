@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { X } from 'lucide-react';
 import { Link } from 'react-router';
 import { queryClient, trpc } from '../../api/trpc';
 
@@ -27,7 +28,9 @@ export default function AutomaticCategorizationStatus() {
     }
     previous.current = next;
   }, [status.data]);
+  const [dismissed, setDismissed] = useState<string>();
   const data = status.data;
+  if (data && !data.pending && dismissed === data.revision) return null;
   if (!data || (!data.pending && !data.failed && !completed)) return null;
   return (
     <div className="automatic-categorization-status" role="status">
@@ -41,7 +44,7 @@ export default function AutomaticCategorizationStatus() {
       <Link to="/categories">Review categories</Link>
       {data.failed > 0 && (
         <button
-          className="btn btn-secondary btn--sm"
+          className="btn btn--secondary btn--sm"
           disabled={retry.isPending}
           onClick={() => retry.mutate()}
         >
@@ -49,13 +52,16 @@ export default function AutomaticCategorizationStatus() {
         </button>
       )}
       {retry.error && <span role="alert">{retry.error.message}</span>}
-      {!data.pending && !data.failed && (
+      {!data.pending && (
         <button
           className="btn btn--ghost btn--sm"
           aria-label="Dismiss categorization status"
-          onClick={() => setCompleted(false)}
+          onClick={() => {
+            setDismissed(data.revision);
+            setCompleted(false);
+          }}
         >
-          ×
+          <X size={15} />
         </button>
       )}
     </div>

@@ -106,7 +106,7 @@ body.sidebar-resizing {
 }
 
 .sidebar-header {
-  height: 56px;
+  height: 68px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -163,12 +163,13 @@ body.sidebar-resizing {
 }
 
 .sidebar-brand {
+  letter-spacing: -0.03em;
   display: flex;
   align-items: center;
   gap: var(--space-2);
   cursor: default;
   user-select: none;
-  font-size: var(--text-base);
+  font-size: 17px;
   font-weight: 700;
   color: var(--text-primary);
   text-decoration: none;
@@ -176,8 +177,8 @@ body.sidebar-resizing {
 }
 
 .sidebar-brand-icon {
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -199,7 +200,7 @@ body.sidebar-resizing {
 }
 
 .sidebar-nav {
-  padding: 14px 12px;
+  padding: 4px 12px 20px;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -208,12 +209,12 @@ body.sidebar-resizing {
 
 .sidebar-context {
   border-top: 1px solid var(--hairline-muted);
-  margin: 0 8px;
-  padding: 16px 4px 24px;
+  margin: 0 12px;
+  padding: 18px 0 24px;
 }
 
 .sidebar-context-title {
-  margin: 0 8px 10px 0;
+  margin: 0 8px 6px;
   color: var(--text-muted);
   font-size: var(--text-xs);
   font-weight: 650;
@@ -428,7 +429,7 @@ body.sidebar-resizing {
   font-size: var(--text-sm);
   transition: none;
   text-decoration: none;
-  min-height: 34px;
+  min-height: 38px;
   min-width: 0;
 }
 
@@ -442,8 +443,9 @@ body.sidebar-resizing {
 }
 
 .sidebar-link.active {
-  background: var(--color-info-bg);
-  color: var(--text-primary);
+  background: var(--action-primary);
+  color: var(--action-primary-text);
+  font-weight: 600;
 }
 
 .sidebar-link-icon {
@@ -909,7 +911,7 @@ body.sidebar-resizing {
   text-align: left;
 }
 .account-picker--owner-groups .account-row-picker.active {
-  background: var(--bg-subtle);
+  background: transparent;
   color: var(--text-primary);
 }
 .account-picker--owner-groups .account-row-picker:hover {
@@ -924,7 +926,7 @@ body.sidebar-resizing {
   font-weight: 400;
 }
 .account-picker--owner-groups .account-row-picker__meta {
-  max-width: 100px;
+  max-width: min(88px, calc(var(--sidebar-width) * 0.32));
   font-size: 11px;
   font-weight: 400;
   text-transform: none;
@@ -934,5 +936,83 @@ body.sidebar-resizing {
   color: var(--color-accent);
 }
 .account-row-picker.active .account-row-picker__selection {
-  visibility: visible;
+  visibility: inherit;
+}
+
+.sidebar-tools {
+  margin-left: auto;
+}
+.sidebar-tools .btn {
+  height: 32px;
+  width: 32px;
+  color: var(--text-muted);
+}
+.sidebar-tools .sidebar-dismiss {
+  display: none;
+}
+.sidebar-context:not(:has(section, button, a)) {
+  display: none;
+}
+.sidebar--collapsed:not(.sidebar--peek) {
+  visibility: hidden;
+}
+.sidebar:has(.is-docked) .sidebar-tools {
+  display: none;
+}
+.sidebar-link.active .sidebar-count-badge {
+  background: var(--bg-elevated);
+}
+.sidebar-link.active .sidebar-import-indicator {
+  background: currentColor;
+}
+.account-picker-all {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+  padding: 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  cursor: pointer;
+  color: var(--color-accent);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+.account-picker-all span + span {
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+.account-picker-all[aria-pressed='true'] {
+  background: var(--color-info-bg);
+}
+.account-picker-all:hover {
+  background: var(--bg-hover);
+}
+.sidebar .sidebar-header {
+  padding-right: 10px;
+}
+.easymoney-macos .sidebar-brand {
+  max-width: calc(100% - 62px);
+}
+.sidebar-brand-text {
+  text-overflow: ellipsis;
+}
+@media (max-width: 768px) {
+  .sidebar:not(.mobile-open) {
+    visibility: hidden;
+  }
+  .sidebar-tools .sidebar-dismiss {
+    display: inline-flex;
+  }
+  .sidebar-tools .sidebar-hide {
+    display: none;
+  }
+  .sidebar {
+    --sidebar-width: 280px;
+  }
+  .sidebar-link,
+  .account-picker--owner-groups .account-row-picker {
+    min-height: 42px;
+  }
 }

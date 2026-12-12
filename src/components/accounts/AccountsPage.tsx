@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import type { FormEvent } from 'react';
 import { Archive, Check, ChevronRight, RotateCcw } from 'lucide-react';
 import { useAccounts } from '../../hooks/useAccounts';
@@ -315,7 +315,9 @@ export default function AccountsPage() {
               {accounts.length} · {formatCurrency(totalBalance)}
             </span>
           </h1>
-          <p className="page__subtitle">Manage imported account metadata and archive status.</p>
+          <p className="page__subtitle">
+            Select an account to edit its details or change its status.
+          </p>
         </div>
         <label className="accounts-page__archived-toggle">
           <input
@@ -335,7 +337,7 @@ export default function AccountsPage() {
           <div className="empty-state-simple">Loading accounts...</div>
         ) : accounts.length === 0 ? (
           <div className="empty-state-simple">
-            No accounts yet. Import a file to create or match an account.
+            No accounts yet. <Link to="/import">Import a statement</Link> to get started.
           </div>
         ) : (
           <table className="accounts-table">

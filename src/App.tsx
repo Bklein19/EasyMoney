@@ -1,7 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useLayoutEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { BrowserRouter as Router, Routes, Route, Navigate, useNavigate } from 'react-router';
-import { Menu } from 'lucide-react';
+import {
+  BrowserRouter as Router,
+  Routes,
+  Route,
+  Navigate,
+  useLocation,
+  useNavigate,
+} from 'react-router';
+import { Menu, PanelLeftOpen } from 'lucide-react';
 import ImportPage from './components/import/ImportPage.jsx';
 import TransactionsPage from './components/transactions/TransactionsPage.jsx';
 import AccountsPage from './components/accounts/AccountsPage.jsx';
@@ -61,6 +68,27 @@ function App() {
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(getInitialSidebarCollapsed);
   const [isSidebarPeekOpen, setIsSidebarPeekOpen] = useState(false);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
+  const mobileTrigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!isMobileSidebarOpen) return;
+    const desktop = window.matchMedia('(min-width: 769px)');
+    const close = () => setIsMobileSidebarOpen(false);
+    const escape = (event: KeyboardEvent) => {
+      if (
+        event.key === 'Escape' &&
+        !document.querySelector('.sidebar-overflow[open], [role="dialog"]')
+      )
+        close();
+    };
+    document.querySelector<HTMLButtonElement>('.sidebar-dismiss')?.focus();
+    desktop.addEventListener('change', close);
+    window.addEventListener('keydown', escape, true);
+    return () => {
+      desktop.removeEventListener('change', close);
+      window.removeEventListener('keydown', escape, true);
+      mobileTrigger.current?.focus();
+    };
+  }, [isMobileSidebarOpen]);
   const [selectedReportAccountIds, setSelectedReportAccountIds] = useState<Set<number> | null>(
     null,
   );
@@ -91,7 +119,7 @@ function App() {
       const sidebar = document.querySelector('.sidebar');
       if (!sidebar) return;
       const rect = sidebar.getBoundingClientRect();
-      if (event.clientX > rect.right + 16) {
+      if (event.clientX > rect.right + 16 && !sidebar.querySelector('.sidebar-overflow[open]')) {
         setIsSidebarPeekOpen(false);
       }
     };
@@ -148,15 +176,32 @@ function App() {
               aria-hidden="true"
             />
           )}
-          <button
-            className="mobile-sidebar-trigger"
-            type="button"
-            aria-label="Open navigation"
-            onClick={() => setIsMobileSidebarOpen(true)}
-          >
-            <Menu size={20} />
-          </button>
-          <div className="app-content">
+          <div className="app-content" inert={isMobileSidebarOpen}>
+            <div className="mobile-app-bar">
+              <button
+                ref={mobileTrigger}
+                className="btn btn--ghost btn--icon"
+                type="button"
+                aria-label="Open navigation"
+                aria-controls="navigation"
+                aria-expanded={isMobileSidebarOpen}
+                onClick={() => setIsMobileSidebarOpen(true)}
+              >
+                <Menu size={20} />
+              </button>
+              EasyMoney
+            </div>
+            {isSidebarCollapsed && (
+              <button
+                type="button"
+                className="sidebar-restore btn btn--secondary btn--icon"
+                aria-label="Show sidebar"
+                title="Show sidebar"
+                onClick={() => handleSidebarCollapsedChange(false)}
+              >
+                <PanelLeftOpen size={17} />
+              </button>
+            )}
             <main className="app-main">
               <AutomaticCategorizationStatus />
               <AppRoutes reportSelectedIds={reportSelectedIds} />
@@ -170,6 +215,10 @@ function App() {
 
 function AppRoutes({ reportSelectedIds }: AppRoutesProps) {
   const navigate = useNavigate();
+  const { pathname } = useLocation();
+  useLayoutEffect(() => {
+    document.querySelector('.app-main')?.scrollTo(0, 0);
+  }, [pathname]);
   useEffect(
     () =>
       installNavigationActions(window, (delta) => {
