@@ -2092,6 +2092,35 @@ async function openWellsFargoStatements(page: Page): Promise<void> {
   await control.click();
 }
 
+export async function openWellsFargoStatementAccounts(page: Page) {
+  const accountCombobox = page
+    .getByRole('combobox', { name: /account/i })
+    .filter({ visible: true })
+    .first();
+  await accountCombobox.waitFor({ state: 'visible', timeout: 15_000 }).catch(() => {
+    throw new Error('Wells Fargo statement account selector did not load');
+  });
+  // Some returns from a PDF leave the list expanded. Clicking an open
+  // selector collapses it, and hidden options can remain in the document.
+  const accountOptions = page.getByRole('option').filter({ visible: true });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if ((await accountCombobox.getAttribute('aria-expanded')) !== 'true')
+      await accountCombobox.click({ timeout: 5000 });
+    if (
+      await accountOptions
+        .first()
+        .waitFor({ state: 'visible', timeout: 5000 })
+        .then(
+          () => true,
+          () => false,
+        )
+    )
+      return { accountCombobox, accountOptions };
+    await accountCombobox.press('Escape', { timeout: 2000 });
+  }
+  throw new Error('Wells Fargo statement account options did not load');
+}
+
 async function discoverWellsFargoStatements(
   page: Page,
   account: WellsFargoAccountIdentity,
@@ -2099,27 +2128,15 @@ async function discoverWellsFargoStatements(
   through: string,
   onBlocked?: (page: Page) => Promise<void>,
 ): Promise<WellsFargoStatementCandidate[]> {
-  const accountCombobox = page.getByRole('combobox', { name: /account/i }).first();
-  await accountCombobox.waitFor({ state: 'visible', timeout: 30_000 }).catch(() => {
-    throw new Error('Wells Fargo statement account selector did not load');
-  });
-  await accountCombobox.click();
-  const accountOptions = page.getByRole('option');
-  await accountOptions
-    .first()
-    .waitFor({ state: 'visible', timeout: 10_000 })
-    .catch(() => {
-      throw new Error('Wells Fargo statement account options did not load');
-    });
+  const { accountCombobox, accountOptions } = await openWellsFargoStatementAccounts(page);
   const matchingAccountOptions = (await accountOptions.allTextContents())
     .map((label, index) => ({ label, index }))
     .filter(({ label }) => wellsFargoAccountLast4FromLabel(label) === account.last4);
   if (matchingAccountOptions.length !== 1) {
     throw new Error('Wells Fargo statement account selection was missing or ambiguous');
   }
-  await accountOptions.nth(matchingAccountOptions[0]!.index).click();
-
   const accountOptionCount = await accountOptions.count();
+  await accountOptions.nth(matchingAccountOptions[0]!.index).click();
   const accountSelectionConfirmed = (
     (await accountCombobox.textContent().catch(() => '')) ?? ''
   ).includes(account.last4);

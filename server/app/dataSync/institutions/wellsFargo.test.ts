@@ -19,6 +19,7 @@ import {
   locateWellsFargoStatementControls,
   mapWellsFargoAccounts,
   openWellsFargoAccount,
+  openWellsFargoStatementAccounts,
   parseWellsFargoAccountCandidates,
   restoreWellsFargoStatementPage,
   safeWellsFargoDiagnostic,
@@ -1847,3 +1848,22 @@ test('Wells Fargo rejects reuse of a one-time document link across dates before 
     ),
   ).toThrow('different statement dates');
 });
+
+test('Wells Fargo can switch statement accounts after an expanded selector survives a preview', async () => {
+  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.setContent(`<button role="combobox" aria-label="Account" aria-expanded="true"
+ onclick="this.setAttribute('aria-expanded',String(list.hidden)); list.hidden=!list.hidden">Account</button>
+ <div role="option" hidden>Old account ending in 1234</div>
+ <div id="list"><div role="option">Checking ending in 1234</div><div role="option">Savings ending in 5555</div></div>`);
+    const first = await openWellsFargoStatementAccounts(page);
+    expect(await first.accountOptions.count()).toBe(2);
+    await first.accountCombobox.click();
+    expect(await first.accountOptions.count()).toBe(0);
+    const second = await openWellsFargoStatementAccounts(page);
+    expect(await second.accountOptions.count()).toBe(2);
+  } finally {
+    await browser.close();
+  }
+}, 15000);
