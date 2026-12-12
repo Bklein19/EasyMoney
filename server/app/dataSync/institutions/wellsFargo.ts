@@ -38,7 +38,7 @@ const AUTHENTICATION_PROBE_TIMEOUT_MS = 10_000;
 export type WellsFargoAccountKind = 'checking' | 'savings' | 'credit-card';
 export type WellsFargoArtifactKind = 'activity' | 'statement';
 export type WellsFargoProgressStatus = 'started' | 'waiting' | 'completed' | 'skipped' | 'failed';
-type WellsFargoActivityTransport = 'authenticated-http' | 'browser-http';
+type WellsFargoDownloadTransport = 'authenticated-http' | 'browser-http';
 
 export interface WellsFargoAccountIdentity {
   kind: WellsFargoAccountKind;
@@ -151,7 +151,7 @@ export interface WellsFargoProgressEvent {
   artifactCount?: number;
   accountKind?: WellsFargoAccountKind;
   artifactKind?: WellsFargoArtifactKind;
-  transport?: WellsFargoActivityTransport;
+  transport?: WellsFargoDownloadTransport;
   byteLength?: number;
   transactionCount?: number;
   balanceCount?: number;
@@ -201,7 +201,7 @@ type ArtifactPlan = ArtifactIdentityPlan & {
 
 type ArtifactDownload = ArtifactPlan & {
   byteLength: number;
-  transport?: WellsFargoActivityTransport;
+  transport?: WellsFargoDownloadTransport;
 };
 
 type AccountCapabilities = {
@@ -919,55 +919,53 @@ export async function ensureWellsFargoAccountSummary(page: Page): Promise<void> 
   throw new Error('Wells Fargo account summary did not load');
 }
 
-export async function discoverWellsFargoAccounts(page: Page): Promise<WellsFargoRemoteAccount[]> {
-  await ensureWellsFargoAccountSummary(page);
+// The product name on a summary tile may be a nickname. Use the unique
+// ending only to choose a tile, then verify the product on the detail page
+// before requesting any data. Never visit unplanned products or rewards SSO.
+async function wellsFargoSummaryLinks(page: Page) {
   const controls = wellsFargoAccountControls(page);
   await controls
     .first()
-    .waitFor({ state: 'attached', timeout: 30_000 })
+    .waitFor({ state: 'attached', timeout: 15_000 })
     .catch(() => {
       throw new Error('Wells Fargo account metadata did not load');
     });
-  const count = await controls.count();
-  const candidates: WellsFargoAccountCandidate[] = [];
-  for (let index = 0; index < count; index += 1) {
-    await ensureWellsFargoAccountSummary(page);
-    const summaryUrl = page.url();
-    const control = wellsFargoAccountControls(page).nth(index);
-    const label = (await control.textContent())?.replace(/\s+/g, ' ').trim() ?? '';
-    if (!wellsFargoAccountLast4FromLabel(label)) continue;
-    if (
-      !(await clickWellsFargoAccountControl(page, control, {
-        allowUnsupportedDestination: true,
-      }))
-    )
-      continue;
-    if (!isWellsFargoOrigin(page.url())) continue;
-    const capabilities = await probeWellsFargoAccountCapabilities(page);
-    if (!capabilities.activity && !capabilities.statements) continue;
-    const observedKind = await wellsFargoAccountKindFromDetailPage(page);
-    if (!observedKind) {
-      throw new Error(
-        'Wells Fargo did not expose a supported account kind on its account detail page',
-      );
+  const links = await controls.evaluateAll((items) =>
+    items.map((item) => ({ label: item.textContent ?? '', href: item.getAttribute('href') })),
+  );
+  return links.flatMap(({ label, href }, index) => {
+    const last4 = wellsFargoAccountLast4FromLabel(label);
+    if (!last4) return [];
+    if (href) {
+      const url = URL.parse(href, page.url());
+      if (
+        !url ||
+        url.origin !== accountSummaryOrigin ||
+        url.username ||
+        url.password ||
+        /^\/sso(?:\/|$)/i.test(url.pathname)
+      )
+        return [];
     }
-    const current = wellsFargoAccountDetailUrl(page.url());
-    const detailUrl = current && current !== summaryUrl ? current : undefined;
-    candidates.push({ label, observedKind, detailUrl });
-  }
-  const accounts = parseWellsFargoAccountCandidates(candidates);
-  // Some client-side account links reuse the same route for multiple accounts.
-  const seen = new Set<string>();
-  const shared = new Set<string>();
-  for (const { detailUrl } of accounts) {
-    if (!detailUrl) continue;
-    if (seen.has(detailUrl)) shared.add(detailUrl);
-    seen.add(detailUrl);
-  }
-  for (const account of accounts) {
-    if (account.detailUrl && shared.has(account.detailUrl)) delete account.detailUrl;
-  }
-  return accounts;
+    return [{ index, last4 }];
+  });
+}
+
+export async function discoverWellsFargoAccounts(
+  page: Page,
+  planned: WellsFargoSyncAccount[],
+): Promise<WellsFargoRemoteAccount[]> {
+  validateWellsFargoSyncAccounts(planned);
+  await ensureWellsFargoAccountSummary(page);
+  const links = await wellsFargoSummaryLinks(page);
+  return planned.map(({ kind, last4 }) => {
+    if (
+      links.filter((link) => link.last4 === last4).length !== 1 ||
+      planned.filter((item) => item.last4 === last4).length !== 1
+    )
+      throw new Error('A Wells Fargo account control was missing or ambiguous');
+    return { kind, last4 };
+  });
 }
 
 function wellsFargoAccountDetailUrl(value: string): string | undefined {
@@ -1011,22 +1009,30 @@ export async function openWellsFargoAccount(
 ): Promise<void> {
   if (await reopenWellsFargoAccount(page, account)) return;
   await ensureWellsFargoAccountSummary(page);
+  const summaryUrl = page.url();
   const controls = wellsFargoAccountControls(page);
-  const labels = await controls.allTextContents();
-  const matchingIndices = labels.flatMap((label, index) =>
-    wellsFargoAccountLast4FromLabel(label) === account.last4 ? [index] : [],
+  const matches = (await wellsFargoSummaryLinks(page)).filter(
+    (link) => link.last4 === account.last4,
   );
-  if (matchingIndices.length !== 1) {
-    throw new Error('A Wells Fargo account control has an ambiguous routing identity');
-  }
-  await clickWellsFargoAccountControl(page, controls.nth(matchingIndices[0]!));
+  if (matches.length !== 1)
+    throw new Error('A Wells Fargo account control was missing or ambiguous');
+  const control = controls.nth(matches[0]!.index);
+  if (wellsFargoAccountLast4FromLabel((await control.textContent()) ?? '') !== account.last4)
+    throw new Error('Wells Fargo account selection changed');
+  await clickWellsFargoAccountControl(page, control);
   if (!isWellsFargoOrigin(page.url())) {
     throw new Error('Wells Fargo authentication expired while opening an account');
   }
   const observedKind = await wellsFargoAccountKindFromDetailPage(page);
-  if (observedKind !== account.kind) {
+  const endings = (await page.getByRole('heading').allTextContents())
+    .map(wellsFargoAccountLast4FromLabel)
+    .filter(Boolean);
+  if (observedKind !== account.kind || endings.some((ending) => ending !== account.last4)) {
     throw new Error('A Wells Fargo account detail page did not match its routing identity');
   }
+  // Only reuse a detail URL after a successful visit. The reopen path
+  // independently checks the account ending, product and available controls.
+  if (page.url() !== summaryUrl) account.detailUrl = wellsFargoAccountDetailUrl(page.url());
 }
 
 function isWellsFargoOrigin(value: string): boolean {
@@ -1433,7 +1439,6 @@ export async function captureWellsFargoStatementRequest(
   page: Page,
   statementDate: string,
   statementControlShape: string,
-  statementDestination?: string,
   onBlocked?: (page: Page) => Promise<void>,
 ): Promise<WellsFargoStatementRequestCapture> {
   const context = page.context();
@@ -1760,29 +1765,10 @@ export async function captureWellsFargoStatementRequest(
       for (const candidatePage of context.pages().filter((item) => !item.isClosed())) {
         for (const frame of candidatePage.frames()) {
           if (!URL.canParse(frame.url()) || new URL(frame.url()).origin !== pageOrigin) continue;
-          if (statementDestination) {
-            const links = frame.locator('a[href*="' + STATEMENT_PATH_PREFIX + '"]');
-            const destinations = await links
-              .evaluateAll((elements) =>
-                elements.map((element) =>
-                  element instanceof HTMLAnchorElement ? element.href : '',
-                ),
-              )
-              .catch(() => []);
-            for (let index = 0; index < destinations.length; index += 1) {
-              if (
-                wellsFargoStatementDocumentUrl(destinations[index] ?? '', pageUrl) !==
-                statementDestination
-              )
-                continue;
-              matchingControls.push({ frame, control: links.nth(index) });
-            }
-          } else {
-            const controls = await locateWellsFargoStatementControls(frame, statementDate).catch(
-              () => [],
-            );
-            matchingControls.push(...controls.map((control) => ({ frame, control })));
-          }
+          const controls = await locateWellsFargoStatementControls(frame, statementDate).catch(
+            () => [],
+          );
+          matchingControls.push(...controls.map((control) => ({ frame, control })));
         }
       }
       lastMatchingControlCount = matchingControls.length;
@@ -2214,6 +2200,7 @@ async function discoverWellsFargoStatements(
       .pages()
       .filter((item) => !item.isClosed())) {
       for (const frame of candidatePage.frames()) {
+        if (!URL.canParse(frame.url()) || new URL(frame.url()).origin !== pageOrigin) continue;
         const links = frame.locator(`a[href*="${STATEMENT_PATH_PREFIX}"]`);
         const frameCandidates = await links
           .evaluateAll((elements) =>
@@ -2226,14 +2213,10 @@ async function discoverWellsFargoStatements(
           .catch(() => []);
         observedCandidates.push(
           ...frameCandidates.flatMap((candidate) => {
-            const destination = wellsFargoStatementDocumentUrl(
-              candidate.destination,
-              candidatePage.url(),
-            );
+            const destination = wellsFargoStatementDocumentUrl(candidate.destination, page.url());
             return destination ? [{ ...candidate, destination }] : [];
           }),
         );
-        if (!URL.canParse(frame.url()) || new URL(frame.url()).origin !== pageOrigin) continue;
         const markedControls = await frame
           .locator('body')
           .evaluate(inspectWellsFargoStatementControls, false)
@@ -2495,13 +2478,20 @@ async function discoverWellsFargoStatements(
   );
   const capturedStatements: WellsFargoStatementCandidate[] = [];
   for (const source of selectedSources) {
-    const statementDate =
-      'statement' in source ? source.statement.date : source.statementControl.date;
+    // A dated document link already provides the request. Select and deduplicate
+    // it before consuming the one-time URL. Only controls without a URL need a click.
+    if ('statement' in source) {
+      capturedStatements.push({
+        date: source.date,
+        request: { url: source.statement.destination, method: 'GET' },
+      });
+      continue;
+    }
+    const statementDate = source.date;
     const capture = await captureWellsFargoStatementRequest(
       page,
       statementDate,
-      'statement' in source ? 'verified-direct-link' : source.statementControl.shape,
-      'statement' in source ? source.statement.destination : undefined,
+      source.statementControl.shape,
       onBlocked,
     );
     capturedStatements.push({
@@ -2748,12 +2738,52 @@ function assertArtifactResponse(
   }
 }
 
+async function fetchWellsFargoStatement(page: Page, request: WellsFargoApiRequest) {
+  const url = wellsFargoStatementDocumentUrl(request.url, page.url());
+  if (
+    !url ||
+    request.method !== 'GET' ||
+    request.body !== undefined ||
+    request.bodyBase64 !== undefined
+  ) {
+    throw new Error('Wells Fargo statement link was not a verified document request');
+  }
+  // Statement links are single-use. A transport failure must never cause a replay.
+  const direct = await runAuthenticatedHttpRequest(page, {
+    url,
+    method: 'GET',
+    maxRedirects: 0,
+    timeoutMs: 30_000,
+    headers: {
+      accept: 'application/pdf, application/octet-stream, application/json',
+      referer: page.url(),
+    },
+  }).catch(() => {
+    throw new Error(
+      'Wells Fargo could not retrieve the statement. Refresh the connection to get a new link.',
+    );
+  });
+  const response = wellsFargoCapturedStatementResponse(
+    { url: direct.finalUrl, status: direct.status, headers: direct.headers, redirected: false },
+    direct.body,
+    page.url(),
+  );
+  if (
+    !response ||
+    !/^(?:application\/(?:pdf|octet-stream|json))(?:;|$)/i.test(
+      response.headers['content-type'] ?? '',
+    )
+  )
+    throw new Error('Wells Fargo did not return a valid statement document');
+  return { ...response, transport: 'authenticated-http' as const };
+}
+
 export async function wellsFargoArtifactResponse(
   page: Page,
   kind: WellsFargoArtifactKind,
   request: WellsFargoApiRequest,
   capturedResponse?: BrowserNativeResponse,
-): Promise<BrowserNativeResponse & { transport?: WellsFargoActivityTransport }> {
+): Promise<BrowserNativeResponse & { transport?: WellsFargoDownloadTransport }> {
   if (!capturedResponse) {
     if (kind === 'activity') {
       try {
@@ -2793,7 +2823,7 @@ export async function wellsFargoArtifactResponse(
       }
       return { ...(await executeWellsFargoApiRequest(page, request)), transport: 'browser-http' };
     }
-    return executeWellsFargoApiRequest(page, request);
+    return fetchWellsFargoStatement(page, request);
   }
   if (kind !== 'statement') {
     throw new Error('Wells Fargo captured response did not belong to a statement');
@@ -2936,7 +2966,7 @@ export function buildWellsFargoBrowserProgram(
       report({ step: 'authentication', status: 'completed', message: 'Wells Fargo authentication is ready' });
 
       report({ step: 'account-discovery', status: 'started', message: 'Discovering Wells Fargo accounts' });
-      const discoveredAccounts = await bindings.discoverAccounts(page);
+      const discoveredAccounts = await bindings.discoverAccounts(page, config.accounts);
       const accounts = await bindings.mapAccounts(discoveredAccounts, config.accounts);
       report({
         step: 'account-discovery', status: 'completed', message: 'Wells Fargo account discovery complete',
@@ -2953,7 +2983,7 @@ export function buildWellsFargoBrowserProgram(
         };
         report({
           step: 'capability-discovery', status: 'started',
-          message: 'Discovering Wells Fargo account artifact types', ...accountDetails,
+          message: 'Checking activity and statements for account ' + (accountIndex + 1) + ' of ' + accounts.length, ...accountDetails,
         });
         await bindings.openAccount(page, account);
         const capabilities = await bindings.accountCapabilities(page);
@@ -3043,7 +3073,7 @@ export function buildWellsFargoBrowserProgram(
       }
       for (const { account, planned, accountDetails } of statementAccounts) {
         report({
-          step: 'statement-metadata', status: 'started', message: 'Discovering Wells Fargo statement metadata',
+          step: 'statement-metadata', status: 'started', message: 'Finding statements for account ' + accountDetails.accountIndex + ' of ' + accounts.length,
           artifactKind: 'statement', ...accountDetails,
         });
         const statements = await bindings.discoverStatements(
@@ -3084,7 +3114,7 @@ export function buildWellsFargoBrowserProgram(
             statement.capturedResponse,
           );
           report({
-            step: 'statement-download', status: 'completed', message: 'Wells Fargo statement API download complete',
+            step: 'statement-download', status: 'completed', message: 'Wells Fargo statement API download complete', transport: downloaded.transport,
             ...artifactDetails,
           });
           report({

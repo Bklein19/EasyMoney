@@ -115,7 +115,6 @@ test.each([
         page,
         '2026-09-13',
         'fixture',
-        undefined,
         async () => {
           prompts += 1;
           expect(await page.getByRole('dialog').isVisible()).toBe(true);
@@ -475,6 +474,7 @@ test('Wells Fargo account navigation waits for detail controls instead of URL ch
 test('Wells Fargo account navigation accepts authenticated detail controls without a summary marker', async () => {
   let currentUrl = 'https://connect.secure.wellsfargo.com/accounts/start';
   const accountControl = {
+    textContent: async () => 'Checking Account number ending in 1234',
     getAttribute: async () => '/accounts/detail',
     click: async () => {
       currentUrl = 'https://connect.secure.wellsfargo.com/accounts/detail';
@@ -496,7 +496,10 @@ test('Wells Fargo account navigation accepts authenticated detail controls witho
     filter() {
       return this;
     },
-    allTextContents: async () => ['Checking Account number ending in 1234'],
+    first: () => detailControl,
+    evaluateAll: async () => [
+      { label: 'Checking Account number ending in 1234', href: '/accounts/detail' },
+    ],
     nth: () => accountControl,
   };
   const page = {
@@ -535,7 +538,7 @@ test.each([[true], [false]] as const)(
         const markup = new Map([
           [
             '/accounts/start',
-            `<h1>Account Summary</h1><a href="${details}">Checking Account number ending in 1234</a>`,
+            `<h1>Account Summary</h1><a href="${details}">Checking Account number ending in 1234</a><a href="/accounts/not-planned">Account ending in 5555</a><a href="/sso/rewards">Account ending in 1234</a>`,
           ],
           [
             details,
@@ -551,7 +554,20 @@ test.each([[true], [false]] as const)(
         });
       });
       await page.goto(`${origin}/accounts/start`);
-      const [account] = await discoverWellsFargoAccounts(page);
+      const [account] = await discoverWellsFargoAccounts(page, [
+        {
+          accountId: 1,
+          kind: 'checking',
+          last4: '1234',
+          activityFrom: '2026-01-01',
+          activityThrough: '2026-02-01',
+          statementFrom: '2026-01-01',
+          statementThrough: '2026-02-01',
+        },
+      ]);
+      expect(visits).toEqual(['/accounts/start']);
+      await openWellsFargoAccount(page, account!);
+      expect(visits).toEqual(['/accounts/start', details]);
       expect(account?.detailUrl).toBe(origin + details);
       await page.getByRole('link', { name: 'View Statements' }).click();
 
@@ -1729,3 +1745,54 @@ test('Wells Fargo finishes activity before opening one statement session for all
     { accountId: 3, kind: 'statement', account: { kind: 'savings', last4: '1003' } },
   ]);
 });
+
+test.each(['pdf', 'login', 'timeout'] as const)(
+  'a verified Wells Fargo statement link is consumed once via authenticated HTTP (%s)',
+  async (scenario) => {
+    const origin = 'https://connect.secure.wellsfargo.com';
+    const url = origin + '/edocs/documents/retrieve/synthetic';
+    let calls = 0;
+    const pdf = '%PDF-1.7\nSynthetic statement\n%%EOF\n';
+    const page = {
+      url: () => origin + '/edocs/statements',
+      request: {
+        fetch: async (destination: string, options: { method: string; maxRedirects: number }) => {
+          calls++;
+          expect(destination).toBe(url);
+          expect(options.method).toBe('GET');
+          expect(options.maxRedirects).toBe(0);
+          if (scenario === 'timeout') throw new Error('synthetic private URL');
+          return {
+            status: () => 200,
+            statusText: () => '',
+            url: () => url,
+            headersArray: () => [
+              { name: 'content-type', value: scenario === 'pdf' ? 'application/pdf' : 'text/html' },
+            ],
+            body: async () => Buffer.from(scenario === 'pdf' ? pdf : '<html>Sign in</html>'),
+            dispose: async () => {},
+          };
+        },
+      },
+    } as unknown as Parameters<typeof wellsFargoArtifactResponse>[0];
+    for (const invalid of [
+      'https://example.test/edocs/documents/retrieve/test',
+      origin + '/edocs/settings',
+    ]) {
+      await expect(
+        wellsFargoArtifactResponse(page, 'statement', { url: invalid, method: 'GET' }),
+      ).rejects.toThrow('verified document');
+    }
+    expect(calls).toBe(0);
+    const result = wellsFargoArtifactResponse(page, 'statement', { url, method: 'GET' });
+    if (scenario === 'pdf') {
+      const response = await result;
+      expect(response.transport).toBe('authenticated-http');
+      expect(wellsFargoStatementBodyFromApiResponse(response).toString()).toBe(pdf);
+    } else
+      await expect(result).rejects.toThrow(
+        scenario === 'timeout' ? 'could not retrieve' : 'valid statement',
+      );
+    expect(calls).toBe(1);
+  },
+);
