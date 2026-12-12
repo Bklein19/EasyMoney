@@ -27,6 +27,7 @@ import {
   setWellsFargoActivityDates,
   selectWellsFargoStatements,
   validateWellsFargoArtifact,
+  waitUntilWellsFargoAuthenticated,
   wellsFargoAccountsFromSummary,
   wellsFargoAccountLast4FromLabel,
   wellsFargoActivityBodyFromApiResponse,
@@ -1939,6 +1940,10 @@ test('Wells Fargo stops waiting on a detail timeout even when the account summar
   const events = new EventEmitter();
   const page = Object.assign(events, {
     url: () => origin + '/accounts/start',
+    waitForFunction: async () => ({
+      jsonValue: async () => 'authenticated',
+      dispose: async () => {},
+    }),
     getByRole: () => ({ first: () => ({ waitFor: () => new Promise(() => {}) }) }),
   }) as unknown as Parameters<typeof clickWellsFargoAccountControl>[0];
   const control = {
@@ -1956,6 +1961,7 @@ test('Wells Fargo stops waiting on a detail timeout even when the account summar
   );
   expect(events.listenerCount('response')).toBe(0);
   expect(page.url()).toBe(origin + '/accounts/start');
+  expect(await isWellsFargoAuthenticatedPage(page, 250)).toBe(false);
 });
 
 test('Wells Fargo returns an expired saved session to the interactive sign-in flow once', async () => {
@@ -1983,3 +1989,38 @@ test('Wells Fargo returns an expired saved session to the interactive sign-in fl
   );
   expect(interactive).toEqual({ status: 'error', message: 'Expired in interactive session' });
 });
+
+test('Wells Fargo ignores stale signed-in navigation on logout and waits for a fresh sign-in', async () => {
+  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  try {
+    const page = await browser.newPage();
+    const origin = 'https://connect.secure.wellsfargo.com';
+    await page.route('**/*', (route) =>
+      route.fulfill({
+        contentType: 'text/html',
+        body: '<h1>Account Summary</h1><a href="/auth/signoff">Sign Off</a>',
+      }),
+    );
+    for (const path of [
+      '/auth/logout',
+      '/auth/signoff',
+      '/accounts/inquiry/error/session_timeout',
+    ]) {
+      await page.goto(origin + path);
+      expect(await isWellsFargoAuthenticatedPage(page, 500)).toBe(false);
+    }
+    await page.goto(origin + '/accounts/start');
+    expect(await isWellsFargoAuthenticatedPage(page, 500)).toBe(true);
+    await page.setContent('<h1>You have been signed off</h1><a href="#">Account Summary</a>');
+    expect(await isWellsFargoAuthenticatedPage(page, 500)).toBe(false);
+    await page.setContent(
+      '<h1>Account Summary</h1><div role="alert">Your session has timed out.</div>',
+    );
+    expect(await isWellsFargoAuthenticatedPage(page, 500)).toBe(false);
+    await expect(waitUntilWellsFargoAuthenticated(page, 200)).rejects.toThrow(/timeout/i);
+    await page.goto(origin + '/accounts/start');
+    await waitUntilWellsFargoAuthenticated(page, 1000);
+  } finally {
+    await browser.close();
+  }
+}, 10000);

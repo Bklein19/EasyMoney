@@ -784,44 +784,64 @@ export async function validateWellsFargoArtifact(
   };
 }
 
+// The SPA can keep its signed-in header after the server has ended the
+// session. Do not let a final checkpoint overwrite the pre-sync snapshot.
+const expiredWellsFargoPages = new WeakSet<Page>();
+
+// Runs in Chrome. Probes return immediately on sign-out, while the interactive
+// login waiter keeps waiting for a new authenticated page.
+function wellsFargoAuthenticationState(waitForLogin: boolean) {
+  const signedOut = waitForLogin ? null : 'login-required';
+  if (
+    !/(?:^|\.)wellsfargo\.com$/i.test(location.hostname) ||
+    /\/(?:sign[-_]?(?:off|out)|log[-_]?(?:off|out)|session[-_]?(?:timeout|expired))(?:\/|$)/i.test(
+      location.pathname,
+    )
+  )
+    return signedOut;
+  const visible = (element: Element) => {
+    const style = getComputedStyle(element);
+    return (
+      style.display !== 'none' &&
+      style.visibility !== 'hidden' &&
+      element.getClientRects().length > 0
+    );
+  };
+  if (
+    Array.from(
+      document.querySelectorAll('input[type="password"], input[autocomplete="username"]'),
+    ).some(visible)
+  )
+    return signedOut;
+  const labels = (selector: string) =>
+    Array.from(document.querySelectorAll(selector))
+      .filter(visible)
+      .map((element) => element.textContent?.replace(/\s+/g, ' ').trim() ?? '');
+  if (
+    labels('h1, h2, [role="alert"], [role="dialog"]').some((text) =>
+      /\b(?:you(?:'ve|\u2019ve| have| are| were) (?:been )?(?:successfully )?(?:signed|logged) (?:off|out)|your session (?:has )?(?:expired|ended|timed out))\b/i.test(
+        text,
+      ),
+    )
+  )
+    return signedOut;
+  return labels('h1, h2, a').some((text) => /^(?:Account Summary|Sign Off|Sign Out)$/i.test(text))
+    ? 'authenticated'
+    : null;
+}
+
 export async function isWellsFargoAuthenticatedPage(
   page: Page,
   timeoutMs = AUTHENTICATION_PROBE_TIMEOUT_MS,
 ): Promise<boolean> {
-  if (!isWellsFargoOrigin(page.url())) return false;
+  if (expiredWellsFargoPages.has(page) || !isWellsFargoOrigin(page.url())) return false;
 
   const deadline = Date.now() + Math.max(1, timeoutMs);
   for (let attempt = 0; ; attempt += 1) {
     try {
-      const state = await page.waitForFunction(
-        () => {
-          const visible = (element: Element) => {
-            const style = getComputedStyle(element);
-            return (
-              style.display !== 'none' &&
-              style.visibility !== 'hidden' &&
-              element.getClientRects().length > 0
-            );
-          };
-          const hasAuthenticationField = Array.from(
-            document.querySelectorAll('input[type="password"], input[autocomplete="username"]'),
-          ).some(visible);
-          if (hasAuthenticationField) return 'login-required';
-          if (!/(?:^|\.)wellsfargo\.com$/i.test(location.hostname)) return 'login-required';
-          const hasAuthenticatedMarker = Array.from(document.querySelectorAll('h1, h2, a')).some(
-            (element) => {
-              const text = element.textContent?.replace(/\s+/g, ' ').trim() ?? '';
-              return (
-                (/^Account Summary$/i.test(text) || /^(?:Sign Off|Sign Out)$/i.test(text)) &&
-                visible(element)
-              );
-            },
-          );
-          return hasAuthenticatedMarker ? 'authenticated' : null;
-        },
-        undefined,
-        { timeout: Math.max(1, deadline - Date.now()) },
-      );
+      const state = await page.waitForFunction(wellsFargoAuthenticationState, false, {
+        timeout: Math.max(1, deadline - Date.now()),
+      });
       try {
         return (await state.jsonValue()) === 'authenticated';
       } finally {
@@ -846,32 +866,11 @@ export async function waitUntilWellsFargoAuthenticated(
   page: Page,
   timeoutMs: number,
 ): Promise<void> {
-  await page.waitForFunction(
-    () => {
-      const visible = (element: Element) => {
-        const style = getComputedStyle(element);
-        return (
-          style.display !== 'none' &&
-          style.visibility !== 'hidden' &&
-          element.getClientRects().length > 0
-        );
-      };
-      const hasAuthenticationField = Array.from(
-        document.querySelectorAll('input[type="password"], input[autocomplete="username"]'),
-      ).some(visible);
-      if (hasAuthenticationField || !/(?:^|\.)wellsfargo\.com$/i.test(location.hostname))
-        return false;
-      return Array.from(document.querySelectorAll('h1, h2, a')).some((element) => {
-        const text = element.textContent?.replace(/\s+/g, ' ').trim() ?? '';
-        return (
-          (/^Account Summary$/i.test(text) || /^(?:Sign Off|Sign Out)$/i.test(text)) &&
-          visible(element)
-        );
-      });
-    },
-    undefined,
-    { timeout: timeoutMs },
-  );
+  const state = await page.waitForFunction(wellsFargoAuthenticationState, true, {
+    timeout: timeoutMs,
+  });
+  await state.dispose();
+  expiredWellsFargoPages.delete(page);
 }
 
 export async function ensureWellsFargoAccountSummary(page: Page): Promise<void> {
@@ -1163,7 +1162,10 @@ export async function clickWellsFargoAccountControl(
     notifyExpired = () => resolve('expired');
   });
   const checkSession = (response: Response) => {
-    if (isWellsFargoDetailTimeout(response)) notifyExpired();
+    if (isWellsFargoDetailTimeout(response)) {
+      expiredWellsFargoPages.add(page);
+      notifyExpired();
+    }
   };
   page.on('response', checkSession);
   try {
