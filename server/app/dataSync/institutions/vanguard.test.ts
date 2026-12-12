@@ -163,9 +163,75 @@ test('Vanguard account discovery moves browser fetch onto the authenticated API 
     {
       url: 'https://personal1.vanguard.com/ofu-open-fin-exchange-webapp/ofu-accounts',
       method: 'GET',
+      headers: { accept: 'application/json' },
     },
   ]);
   expect(accounts.map((account) => account.accountLast4)).toEqual(['1111']);
+});
+
+function accountDiscoveryPage(...responses: [number, string, string][]) {
+  const welcome = 'https://personal1.vanguard.com/ofu-open-fin-exchange-webapp/ofx-welcome';
+  const navigations: string[] = [];
+  let requests = 0;
+  const page = {
+    url: () => welcome,
+    isClosed: () => false,
+    goto: async (url: string) => navigations.push(url),
+    evaluate: async () => {
+      const [status, contentType, body] = responses[requests++]!;
+      return {
+        status,
+        url: 'https://personal1.vanguard.com/ofu-open-fin-exchange-webapp/ofu-accounts',
+        headers: { 'content-type': contentType },
+        bodyBase64: Buffer.from(body).toString('base64'),
+        redirected: false,
+      };
+    },
+  } as unknown as Page;
+  return { page, navigations, requests: () => requests };
+}
+
+test('Vanguard retries transient HTML once after reopening the download center', async () => {
+  const { page, navigations, requests } = accountDiscoveryPage(
+    [200, 'text/html; charset=utf-8', '<html>Loading</html>'],
+    [
+      200,
+      'application/json',
+      JSON.stringify({
+        accounts: [apiAccount('1111', 'Brokerage account', 'Individual brokerage')],
+      }),
+    ],
+  );
+  const accounts = await discoverVanguardAccounts(page);
+  expect(accounts.map((account) => account.accountLast4)).toEqual(['1111']);
+  expect(navigations).toEqual([page.url()]);
+  expect(requests()).toBe(2);
+});
+
+test('Vanguard recognizes sign-in HTML at the account API without a redirect', async () => {
+  const { page, requests } = accountDiscoveryPage([
+    200,
+    'text/html',
+    '<form><input type="password"></form>',
+  ]);
+  await expect(discoverVanguardAccounts(page)).rejects.toThrow('VANGUARD_AUTHENTICATION_REQUIRED');
+  expect(requests()).toBe(1);
+});
+
+test('Vanguard distinguishes persistent HTML, unexpected content and HTTP errors safely', async () => {
+  const html: [number, string, string] = [200, 'text/html', '<html>private details</html>'];
+  const repeated = accountDiscoveryPage(html, html);
+  await expect(discoverVanguardAccounts(repeated.page)).rejects.toThrow(
+    /^Vanguard account API returned HTML instead of JSON after retrying$/,
+  );
+  expect(repeated.requests()).toBe(2);
+  const other = accountDiscoveryPage([200, 'text/plain; private=details', 'private details']);
+  await expect(discoverVanguardAccounts(other.page)).rejects.toThrow(
+    /^Vanguard account API returned an unexpected content type instead of JSON$/,
+  );
+  const failure = accountDiscoveryPage([503, 'text/html', '<html>Temporarily unavailable</html>']);
+  await expect(discoverVanguardAccounts(failure.page)).rejects.toThrow('failed with status 503');
+  expect(failure.requests()).toBe(1);
 });
 
 test('Vanguard expired API auth leaves stale portfolio UI for a genuine sign-in page', async () => {

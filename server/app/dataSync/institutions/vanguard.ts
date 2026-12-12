@@ -889,6 +889,7 @@ function vanguardApiPageUrl(request: VanguardApiRequest): string {
 async function fetchVanguardApiResponse(
   page: Page,
   request: VanguardApiRequest,
+  reopenApplication = false,
 ): Promise<VanguardBrowserApiResponse> {
   const target = new URL(request.url);
   if (target.protocol !== 'https:' || !isVanguardHost(target.hostname)) {
@@ -906,8 +907,10 @@ async function fetchVanguardApiResponse(
     // A new or replaced page is navigated to the approved application below.
   }
   if (page.isClosed()) throw new Error(AUTHENTICATION_REQUIRED);
-  if (current?.origin !== apiPage.origin) {
-    await page.goto(apiPage.toString(), { waitUntil: 'domcontentloaded' });
+  if (reopenApplication || current?.origin !== apiPage.origin) {
+    await page.goto(apiPage.toString(), {
+      waitUntil: reopenApplication ? 'load' : 'domcontentloaded',
+    });
     current = new URL(page.url());
   }
   if (isVanguardLoginUrl(current.toString())) throw new Error(AUTHENTICATION_REQUIRED);
@@ -1029,22 +1032,51 @@ async function saveVanguardActivityArtifact(
   }
 }
 
+async function fetchVanguardDiscoveryJson(
+  page: Page,
+  resource: 'account' | 'statement',
+  request: Pick<VanguardApiRequest, 'url' | 'headers'>,
+): Promise<unknown> {
+  const label = `Vanguard ${resource} API`;
+  for (const retry of [false, true]) {
+    const response = await fetchVanguardApiResponse(
+      page,
+      {
+        url: request.url,
+        method: 'GET',
+        headers: request.headers,
+      },
+      retry,
+    );
+    if (vanguardApiResponseRequiresAuthentication(response)) {
+      throw new Error(AUTHENTICATION_REQUIRED);
+    }
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(`${label} request failed with status ${response.status}`);
+    }
+    const mediaType = response.headers['content-type']?.split(';', 1)[0]?.trim().toLowerCase();
+    if (mediaType === 'application/json' || mediaType?.endsWith('+json')) {
+      return vanguardApiResponseJson(response);
+    }
+    if (mediaType !== 'text/html' && mediaType !== 'application/xhtml+xml') {
+      throw new Error(`${label} returned an unexpected content type instead of JSON`);
+    }
+    const html = vanguardApiResponseBody(response).toString('utf8');
+    if (
+      /<input\b[^>]*\s(?:type\s*=\s*["']?password\b|autocomplete\s*=\s*["']?username\b)/i.test(html)
+    ) {
+      throw new Error(AUTHENTICATION_REQUIRED);
+    }
+  }
+  throw new Error(`${label} returned HTML instead of JSON after retrying`);
+}
+
 export async function discoverVanguardAccounts(page: Page): Promise<VanguardRemoteAccount[]> {
-  const response = await fetchVanguardApiResponse(page, {
+  const data = await fetchVanguardDiscoveryJson(page, 'account', {
     url: ACCOUNTS_API_URL,
-    method: 'GET',
+    headers: { accept: 'application/json' },
   });
-  if (vanguardApiResponseRequiresAuthentication(response)) {
-    throw new Error(AUTHENTICATION_REQUIRED);
-  }
-  if (
-    response.status < 200 ||
-    response.status >= 300 ||
-    !/json/i.test(response.headers['content-type'] ?? '')
-  ) {
-    throw new Error(`Vanguard account API request failed with status ${response.status}`);
-  }
-  return parseVanguardAccountApiResponse(vanguardApiResponseJson(response));
+  return parseVanguardAccountApiResponse(data);
 }
 
 async function activityRequestForAccount(
@@ -1074,20 +1106,8 @@ async function discoverVanguardStatements(
   const statements: VanguardRemoteStatement[] = [];
   for (const year of years) {
     const request = vanguardStatementListRequest(year);
-    const response = await fetchVanguardApiResponse(page, request);
-    if (vanguardApiResponseRequiresAuthentication(response)) {
-      throw new Error(AUTHENTICATION_REQUIRED);
-    }
-    if (
-      response.status < 200 ||
-      response.status >= 300 ||
-      !/json/i.test(response.headers['content-type'] ?? '')
-    ) {
-      throw new Error(`Vanguard statement API request failed with status ${response.status}`);
-    }
-    statements.push(
-      ...parseVanguardStatementApiResponse(vanguardApiResponseJson(response), accountRoutes),
-    );
+    const data = await fetchVanguardDiscoveryJson(page, 'statement', request);
+    statements.push(...parseVanguardStatementApiResponse(data, accountRoutes));
   }
   return statements;
 }
