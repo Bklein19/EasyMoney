@@ -1,8 +1,9 @@
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, SetStateAction } from 'react';
-import { useNavigate } from 'react-router';
+import Modal from '../shared/Modal';
+import { Link, useNavigate } from 'react-router';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { ArrowDown, ArrowUp, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Tags, X } from 'lucide-react';
 import { useTransactions } from '../../hooks/useTransactions';
 import TransactionRow from './TransactionRow';
 import TransactionDetails from './TransactionDetails';
@@ -16,7 +17,7 @@ import './TransactionsPage.css';
 
 const TRANSACTION_PAGE_SIZE = 100;
 const TRANSACTIONS_WORKING_INDICATOR_DELAY_MS = 500;
-const BULK_CATEGORY_UNSET = '__bulk_category_unset__';
+const BULK_CATEGORY_NEW = '__add_custom__';
 const BULK_CATEGORY_UNCATEGORIZED = '__bulk_category_uncategorized__';
 const TRANSACTION_SORT_COLUMNS = [
   { key: 'date', label: 'Date', asc: 'date_asc', desc: 'date_desc', initial: 'date_desc' },
@@ -70,7 +71,11 @@ export default function TransactionsPage() {
   const [inspectedId, setInspectedId] = useState<string | null>(null);
   const navigate = useNavigate();
   const [filters, setFilters] = useState<TransactionFilterState>({});
-  const [isCreatingBulkCategory, setIsCreatingBulkCategory] = useState(false);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkCategory, setBulkCategory] = useState('');
+  const [bulkError, setBulkError] = useState('');
+  const [undoError, setUndoError] = useState('');
+  const [compactRows, setCompactRows] = useState(false);
   const [newBulkCategoryName, setNewBulkCategoryName] = useState('');
   const [bulkCategoryUndo, setBulkCategoryUndo] = useState<BulkCategoryUndo | null>(null);
   const [isApplyingBulkCategory, setIsApplyingBulkCategory] = useState(false);
@@ -90,6 +95,10 @@ export default function TransactionsPage() {
     hasNextPage,
     isFetchingNextPage,
     totalCount,
+    isLoading,
+    isFetching,
+    error,
+    refetch,
     totals: serverTotals,
   } = useTransactions({
     ...deferredFilters,
@@ -100,6 +109,7 @@ export default function TransactionsPage() {
   const deferredTransactions = useDeferredValue(transactions);
   const deferredCategories = useDeferredValue(categories);
   const isTransactionsWorking =
+    (isFetching && !isFetchingNextPage) ||
     transactions !== deferredTransactions ||
     categories !== deferredCategories ||
     filters !== deferredFilters;
@@ -108,7 +118,7 @@ export default function TransactionsPage() {
   // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Virtual is the intended virtual scroller for this dense list.
   const rowVirtualizer = useVirtualizer({
     count: virtualRowCount,
-    estimateSize: () => 44,
+    estimateSize: () => (compactRows ? 102 : 49),
     getScrollElement: () => transactionsScrollElement,
     getItemKey: (index) => visibleTransactions[index]?.id ?? `loader-${index}`,
     overscan: 8,
@@ -159,7 +169,9 @@ export default function TransactionsPage() {
       setTransactionsListOffsetTop(
         listRect.top - scrollRect.top + transactionsScrollElement.scrollTop,
       );
-      rowVirtualizer.measure();
+      // Rows observe their own size. Clearing that cache on every list height
+      // change would replace the measured heights with desktop estimates.
+      setCompactRows(listRect.width <= 738);
     };
 
     updateOffset();
@@ -167,18 +179,17 @@ export default function TransactionsPage() {
     const resizeObserver = new ResizeObserver(updateOffset);
     resizeObserver.observe(transactionsScrollElement);
     resizeObserver.observe(transactionsListRef.current);
+    const header = transactionsScrollElement.querySelector('.transactions-header');
+    const filters = transactionsScrollElement.querySelector('.transactions-page__header');
+    const status = transactionsScrollElement.querySelector('.automatic-categorization-status');
+    for (const element of [header, filters, status]) if (element) resizeObserver.observe(element);
     window.addEventListener('resize', updateOffset);
 
     return () => {
       resizeObserver.disconnect();
       window.removeEventListener('resize', updateOffset);
     };
-  }, [
-    isCreatingBulkCategory,
-    rowVirtualizer,
-    transactionsScrollElement,
-    visibleTransactions.length,
-  ]);
+  }, [transactionsScrollElement, visibleTransactions.length]);
 
   useEffect(() => {
     const lastVirtualRow = virtualRows[virtualRows.length - 1];
@@ -186,21 +197,35 @@ export default function TransactionsPage() {
       lastVirtualRow &&
       lastVirtualRow.index >= visibleTransactions.length - 1 &&
       hasNextPage &&
+      !error &&
       !isFetchingNextPage
     ) {
       void fetchNextPage();
     }
-  }, [fetchNextPage, hasNextPage, isFetchingNextPage, virtualRows, visibleTransactions.length]);
+  }, [
+    error,
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+    virtualRows,
+    visibleTransactions.length,
+  ]);
 
-  const bulkCategorySelectValue = BULK_CATEGORY_UNSET;
+  const canEdit =
+    !isTransactionsWorking &&
+    !error &&
+    totalCount > 0 &&
+    !isApplyingBulkCategory &&
+    !isRestoringBulkCategory;
+  const isCreatingBulkCategory = bulkCategory === BULK_CATEGORY_NEW;
   const formatTransactionCount = (count: number) =>
     `${count.toLocaleString()} matching transaction${count === 1 ? '' : 's'}`;
   const activeSortBy = filters.sortBy || 'date_desc';
   const sortColumn =
     TRANSACTION_SORT_COLUMNS.find(
       (column) => activeSortBy === column.asc || activeSortBy === column.desc,
-    ) || TRANSACTION_SORT_COLUMNS[0];
-  const sortDirection = activeSortBy === sortColumn.asc ? 'asc' : 'desc';
+    ) || TRANSACTION_SORT_COLUMNS[4];
+  const sortDirection = activeSortBy.endsWith('_asc') ? 'asc' : 'desc';
 
   const setColumnSort = (column: TransactionSortColumn) => {
     const nextSortBy =
@@ -227,18 +252,44 @@ export default function TransactionsPage() {
     );
   };
 
-  const handleBulkCategoryChange = async (categoryId: string | number) => {
-    const nextCategoryId = categoryId === BULK_CATEGORY_UNCATEGORIZED ? null : Number(categoryId);
-    return categorizeMatchingTransactions(nextCategoryId);
+  const closeBulk = () => {
+    setBulkOpen(false);
+    setBulkCategory('');
+    setNewBulkCategoryName('');
+    setBulkError('');
   };
 
-  const handleApplyBulkCategory = async (categoryValue = bulkCategorySelectValue) => {
-    if (categoryValue === BULK_CATEGORY_UNSET || totalCount === 0) return;
-
+  const handleApplyBulkCategory = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!canEdit || !bulkCategory) return;
+    const name = isCreatingBulkCategory
+      ? newBulkCategoryName.trim()
+      : bulkCategory === BULK_CATEGORY_UNCATEGORIZED
+        ? 'Uncategorized'
+        : categories.find((c) => String(c.id) === bulkCategory)?.name;
+    if (!name || !confirmLargeBulkChange(totalCount, name)) return;
     setIsApplyingBulkCategory(true);
+    setBulkError('');
     try {
-      const result = await handleBulkCategoryChange(categoryValue);
+      let categoryId = bulkCategory === BULK_CATEGORY_UNCATEGORIZED ? null : Number(bulkCategory);
+      if (isCreatingBulkCategory) {
+        const existing = categories.find((c) => c.name.toLowerCase() === name.toLowerCase());
+        categoryId = Number(
+          existing?.id ??
+            (await addCategory({
+              name,
+              type: inferBulkCategoryType(),
+              color: 'var(--cat-uncategorized)',
+              icon: 'tag',
+            })),
+        );
+      }
+      const result = await categorizeMatchingTransactions(categoryId);
       setBulkCategoryUndo(result.undoOperation ?? null);
+      setUndoError('');
+      closeBulk();
+    } catch {
+      setBulkError('Couldn’t apply the category. Check your selection and try again.');
     } finally {
       setIsApplyingBulkCategory(false);
     }
@@ -247,6 +298,7 @@ export default function TransactionsPage() {
   const handleUndoBulkCategory = async () => {
     if (!bulkCategoryUndo?.id) return;
 
+    setUndoError('');
     setIsRestoringBulkCategory(true);
     try {
       await trpcClient.transactions.restoreCategories.mutate({
@@ -254,9 +306,14 @@ export default function TransactionsPage() {
       });
       setBulkCategoryUndo(null);
       await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: trpc.transactions.categorizationCoverage.queryKey(),
+        }),
         queryClient.invalidateQueries({ queryKey: trpc.transactions.list.queryKey() }),
         queryClient.invalidateQueries({ queryKey: ['app', 'transactions', 'infinite'] }),
       ]);
+    } catch {
+      setUndoError('Couldn’t undo this change. Refresh the list and check the categories.');
     } finally {
       setIsRestoringBulkCategory(false);
     }
@@ -272,39 +329,9 @@ export default function TransactionsPage() {
     return 'expense';
   };
 
-  const resetBulkCategoryCreate = () => {
-    setIsCreatingBulkCategory(false);
-    setNewBulkCategoryName('');
-  };
-
-  const handleCreateBulkCategory = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-
-    const name = newBulkCategoryName.trim();
-    if (!name) return;
-
-    if (!confirmLargeBulkChange(totalCount, name)) return;
-
-    const existing = categories.find(
-      (category) => category.name.toLowerCase() === name.toLowerCase(),
-    );
-    const categoryId =
-      existing?.id ||
-      (await addCategory({
-        name,
-        type: inferBulkCategoryType(),
-        color: 'var(--cat-uncategorized)',
-        icon: 'tag',
-      }));
-
-    const result = await handleBulkCategoryChange(categoryId);
-    setBulkCategoryUndo(result.undoOperation ?? null);
-    resetBulkCategoryCreate();
-  };
-
   const handleFilterChange = useCallback((nextFilters: SetStateAction<TransactionFilterState>) => {
-    setBulkCategoryUndo(null);
     setFilters(nextFilters);
+    document.querySelector('.app-main')?.scrollTo(0, 0);
   }, []);
 
   const totals: TransactionTotals = serverTotals ?? {
@@ -316,7 +343,65 @@ export default function TransactionsPage() {
   };
 
   return (
-    <div className="page">
+    <div className="page transactions-page">
+      <Modal
+        isOpen={bulkOpen}
+        title="Categorize matching transactions"
+        onClose={() => {
+          if (!isApplyingBulkCategory) closeBulk();
+        }}
+      >
+        <form className="transaction-bulk-form" onSubmit={handleApplyBulkCategory}>
+          <p>
+            This changes <strong>{formatTransactionCount(totalCount)}</strong>, including any rows
+            outside the current view.
+          </p>
+          <GroupedCategorySelect
+            id="bulkTransactionCategory"
+            className="filter-input"
+            aria-label="Bulk category"
+            disabled={!canEdit}
+            value={bulkCategory}
+            categories={categories.filter((category) => !isUncategorized(category))}
+            leadingOptions={[
+              { value: '', label: 'Choose a category', disabled: true },
+              { value: BULK_CATEGORY_UNCATEGORIZED, label: 'Uncategorized' },
+            ]}
+            trailingOptions={[{ value: BULK_CATEGORY_NEW, label: '+ Add custom category' }]}
+            onChange={setBulkCategory}
+          />
+          {isCreatingBulkCategory && (
+            <input
+              className="input"
+              value={newBulkCategoryName}
+              onChange={(e) => setNewBulkCategoryName(e.target.value)}
+              aria-label="New category name"
+              placeholder="New category name"
+              disabled={!canEdit}
+              autoFocus
+            />
+          )}
+          {bulkError && <p role="alert">{bulkError}</p>}
+          <div>
+            <button
+              className="btn btn--ghost"
+              type="button"
+              disabled={isApplyingBulkCategory}
+              onClick={closeBulk}
+            >
+              Cancel
+            </button>
+            <button
+              className="btn btn--primary"
+              disabled={
+                !canEdit || !bulkCategory || (isCreatingBulkCategory && !newBulkCategoryName.trim())
+              }
+            >
+              {isApplyingBulkCategory ? 'Applying…' : 'Apply to ' + totalCount.toLocaleString()}
+            </button>
+          </div>
+        </form>
+      </Modal>
       {inspectedId && (
         <TransactionDetails
           ledgerTransactionId={inspectedId}
@@ -337,22 +422,35 @@ export default function TransactionsPage() {
       </div>
 
       <div className="stagger-in">
-        <div className="transactions-container">
+        <div className="transactions-container" aria-busy={isTransactionsWorking}>
           <div className="transactions-header">
             <div className="transactions-header__top">
               <div className="transactions-heading">
-                <div className="transactions-meta">
-                  <span>{formatTransactionCount(totalCount)}</span>
-                  <span>Income {formatCurrency(totals.income)}</span>
-                  <span>Expenses {formatCurrency(totals.expenses)}</span>
-                  <span>Net {formatCurrency(totals.net, true)}</span>
+                <div className="transactions-meta" aria-live="polite">
+                  {isLoading || error ? (
+                    <span>{error ? 'Transactions unavailable' : 'Loading…'}</span>
+                  ) : (
+                    <>
+                      <span>{formatTransactionCount(totalCount)}</span>
+                      <span>
+                        Income <strong>{formatCurrency(totals.income)}</strong>
+                      </span>
+                      <span>
+                        Spending <strong>{formatCurrency(totals.expenses)}</strong>
+                      </span>
+                      <span>
+                        Net <strong>{formatCurrency(totals.net, true)}</strong>
+                      </span>
+                    </>
+                  )}
                 </div>
               </div>
               <div className="transactions-header-actions">
                 {bulkCategoryUndo && (
                   <div className="transactions-bulk-undo" role="status" aria-live="polite">
                     <span>
-                      Categorized {formatTransactionCount(bulkCategoryUndo.count)} as{' '}
+                      Categorized {bulkCategoryUndo.count.toLocaleString()}{' '}
+                      {bulkCategoryUndo.count === 1 ? 'transaction' : 'transactions'} as{' '}
                       {bulkCategoryUndo.categoryName}.
                     </span>
                     <button
@@ -368,79 +466,35 @@ export default function TransactionsPage() {
                       type="button"
                       aria-label="Dismiss categorization update"
                       disabled={isRestoringBulkCategory}
-                      onClick={() => setBulkCategoryUndo(null)}
+                      onClick={() => {
+                        setBulkCategoryUndo(null);
+                        setUndoError('');
+                      }}
                     >
                       <X size={14} />
                     </button>
                   </div>
                 )}
-                <div className="transactions-bulk-category" aria-label="Bulk categorization">
-                  <GroupedCategorySelect
-                    id="bulkTransactionCategory"
-                    className="filter-input"
-                    value={bulkCategorySelectValue}
-                    disabled={totalCount === 0 || isApplyingBulkCategory || isRestoringBulkCategory}
-                    aria-label="Bulk category"
-                    categories={categories.filter((category) => !isUncategorized(category))}
-                    leadingOptions={[
-                      {
-                        value: BULK_CATEGORY_UNSET,
-                        label: isApplyingBulkCategory ? 'Categorizing...' : 'Categorize as...',
-                        disabled: true,
-                      },
-                      { value: BULK_CATEGORY_UNCATEGORIZED, label: 'Uncategorized' },
-                    ]}
-                    trailingOptions={[{ value: '__add_custom__', label: '+ Add custom category' }]}
-                    onChange={(value) => {
-                      if (value === '__add_custom__') {
-                        setIsCreatingBulkCategory(true);
-                        return;
-                      }
-                      resetBulkCategoryCreate();
-                      handleApplyBulkCategory(value);
-                    }}
-                  />
-                </div>
                 <button
                   className="btn btn--secondary btn--sm"
                   type="button"
-                  onClick={() => navigate('/categories')}
+                  disabled={!canEdit}
+                  onClick={() => setBulkOpen(true)}
+                >
+                  <Tags size={14} />
+                  Categorize all…
+                </button>
+                <button
+                  className="btn btn--secondary btn--sm"
+                  type="button"
+                  onClick={() => navigate('/categories?view=review&mode=ai')}
                   title="Review uncategorized merchants with AI"
                 >
                   Review with AI
                 </button>
               </div>
             </div>
-            {isCreatingBulkCategory && (
-              <form
-                className="inline-create transactions-inline-create"
-                onSubmit={handleCreateBulkCategory}
-              >
-                <input
-                  className="input input--sm inline-create__input"
-                  value={newBulkCategoryName}
-                  onChange={(event) => setNewBulkCategoryName(event.target.value)}
-                  placeholder="New category name"
-                  autoFocus
-                />
-                <div className="inline-create__actions">
-                  <button
-                    className="btn btn--primary btn--sm"
-                    type="submit"
-                    disabled={!newBulkCategoryName.trim()}
-                  >
-                    Add
-                  </button>
-                  <button
-                    className="btn btn--ghost btn--sm"
-                    type="button"
-                    onClick={resetBulkCategoryCreate}
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </form>
-            )}
+            {undoError && <p role="alert">{undoError}</p>}
           </div>
 
           <div className="transactions-table-header" role="row">
@@ -462,9 +516,22 @@ export default function TransactionsPage() {
           <div
             ref={transactionsListRef}
             className="transactions-list transactions-list--virtual"
-            style={{ height: `${rowVirtualizer.getTotalSize()}px` }}
+            style={{
+              height: !error && virtualRowCount ? `${rowVirtualizer.getTotalSize()}px` : undefined,
+            }}
           >
-            {visibleTransactions.length > 0 ? (
+            {error ? (
+              <div className="transactions-empty-state" role="alert">
+                Couldn’t load transactions.
+                <button className="btn btn--secondary" onClick={() => void refetch()}>
+                  Try again
+                </button>
+              </div>
+            ) : isLoading ? (
+              <div role="status" className="transactions-empty-state">
+                Loading transactions…
+              </div>
+            ) : visibleTransactions.length > 0 ? (
               <>
                 {virtualRows.map((virtualRow) => {
                   const tx = visibleTransactions[virtualRow.index];
@@ -504,7 +571,13 @@ export default function TransactionsPage() {
             ) : (
               <div className="transactions-empty-state">
                 <strong>No transactions found</strong>
-                <span>Adjust the filters or clear search to see transactions.</span>
+                {Object.values(filters).some(Boolean) ? (
+                  <button className="btn btn--secondary" onClick={() => handleFilterChange({})}>
+                    Clear filters
+                  </button>
+                ) : (
+                  <Link to="/import">Import a statement to get started</Link>
+                )}
               </div>
             )}
           </div>

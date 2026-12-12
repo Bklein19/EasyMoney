@@ -90,6 +90,9 @@ export function useTransactions(filters: TransactionFilters = {}) {
   const categorize = useMutation(
     trpc.transactions.categorize.mutationOptions({
       onSuccess: () => {
+        queryClient.invalidateQueries({
+          queryKey: trpc.transactions.categorizationCoverage.queryKey(),
+        });
         queryClient.invalidateQueries({ queryKey: trpc.transactions.list.queryKey() });
         queryClient.invalidateQueries({ queryKey: ['app', 'transactions', 'infinite'] });
       },
@@ -98,6 +101,9 @@ export function useTransactions(filters: TransactionFilters = {}) {
   const categorizeMatching = useMutation(
     trpc.transactions.categorizeMatching.mutationOptions({
       onSuccess: () => {
+        queryClient.invalidateQueries({
+          queryKey: trpc.transactions.categorizationCoverage.queryKey(),
+        });
         queryClient.invalidateQueries({ queryKey: trpc.transactions.list.queryKey() });
         queryClient.invalidateQueries({ queryKey: ['app', 'transactions', 'infinite'] });
       },
@@ -169,6 +175,7 @@ export function useTransactions(filters: TransactionFilters = {}) {
     hasNextPage: Boolean(infiniteTransactionsQuery.hasNextPage),
     totalCount: isInfinite ? (firstInfinitePage?.totalCount ?? 0) : transactions.length,
     totals: firstInfinitePage?.totals,
+    refetch: isInfinite ? infiniteTransactionsQuery.refetch : transactionsQuery.refetch,
     error: isInfinite ? infiniteTransactionsQuery.error : transactionsQuery.error,
   };
 }
