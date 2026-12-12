@@ -1,22 +1,22 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
-import type { ChangeEvent, FormEvent, ReactNode, UIEvent } from 'react';
+import { useMemo, useState } from 'react';
+import type { FormEvent, ReactNode, UIEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import {
-  addMonths,
-  endOfDay,
-  endOfMonth,
-  endOfWeek,
-  endOfYear,
-  format,
-  parseISO,
-  startOfMonth,
-  startOfWeek,
-  startOfYear,
-  subMonths,
-  subWeeks,
-} from 'date-fns';
-import { Calendar, ChevronLeft, ChevronRight, Maximize2, RotateCcw, Search, X } from 'lucide-react';
+  ArrowLeft,
+  ChartColumn,
+  ChartLine,
+  ChevronDown,
+  ChevronRight,
+  List,
+  Maximize2,
+  Search,
+  Tags,
+  X,
+} from 'lucide-react';
+import { WindowPicker } from './WindowPicker';
+import { presetWindow, windowLabel, zoomWindow, type ReportWindow } from './reportWindow';
+import FilterMenu from '../shared/FilterMenu';
 import { SidebarAccountList } from '../layout/SidebarContext';
 import { useCategories } from '../../hooks/useCategories';
 import { useAccounts } from '../../hooks/useAccounts';
@@ -49,15 +49,6 @@ import type { AnalyticsPeriodRow } from './PeriodClickOverlay';
 
 import './Analytics.css';
 
-const DATE_RANGES = {
-  THIS_MONTH: 'This Month',
-  LAST_MONTH: 'Last Month',
-  LAST_WEEK: 'Last Week',
-  THIS_YEAR: 'This Year',
-  CUSTOM: 'Custom',
-  ALL_TIME: 'All Time',
-} as const;
-
 const CASH_FLOW_GROUPS = {
   AUTO: 'Auto',
   DAY: 'Daily',
@@ -72,11 +63,10 @@ const CATEGORY_FILTER_MODES = {
   EXCLUDE: 'exclude',
 } as const;
 
-type DateRange = (typeof DATE_RANGES)[keyof typeof DATE_RANGES];
 type CategoryFilterModeValue = (typeof CATEGORY_FILTER_MODES)[keyof typeof CATEGORY_FILTER_MODES];
 type CategoryFilterIdsByMode = Record<CategoryFilterModeValue, string[]>;
 type DrilldownSort = 'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc';
-type ExpandedChart = 'incomeExpense' | 'spendingTrends' | null;
+type ChartView = 'Cash flow' | 'Spending trend' | 'By period';
 
 interface AnalyticsSummary {
   income: number;
@@ -132,22 +122,10 @@ interface DrilldownState {
   title: string;
   ids: Set<string | number>;
   aliases?: string[];
-  scrollIntoView?: boolean;
 }
 
 interface AddCategoryFilterOptions {
   resetSelection?: boolean;
-}
-
-const toDateInput = (date: Date) => format(date, 'yyyy-MM-dd');
-
-function getMonthSpan(startDate: string, endDate: string) {
-  const start = parseISO(startDate);
-  const end = parseISO(endDate);
-  return Math.max(
-    1,
-    (end.getFullYear() - start.getFullYear()) * 12 + end.getMonth() - start.getMonth() + 1,
-  );
 }
 
 function isCategoryFilterMode(value: string): value is CategoryFilterModeValue {
@@ -156,10 +134,6 @@ function isCategoryFilterMode(value: string): value is CategoryFilterModeValue {
 
 function isAnalyticsGroupMode(value: string): value is AnalyticsGroupMode {
   return Object.values(CASH_FLOW_GROUPS).includes(value as AnalyticsGroupMode);
-}
-
-function isDateRange(value: string): value is DateRange {
-  return Object.values(DATE_RANGES).includes(value as DateRange);
 }
 
 function SecondaryReport({ title, children }: { title: string; children: ReactNode }) {
@@ -178,9 +152,11 @@ function SecondaryReport({ title, children }: { title: string; children: ReactNo
 export default function AnalyticsPage() {
   const explorerChanges = useReviewedCategories();
   const [inspectedId, setInspectedId] = useState<string | null>(null);
-  const [dateRange, setDateRange] = useState<DateRange>(DATE_RANGES.ALL_TIME);
-  const [customStartDate, setCustomStartDate] = useState('');
-  const [customEndDate, setCustomEndDate] = useState('');
+  const [range, setRange] = useState(() => presetWindow('All time'));
+  const [zoomHistory, setZoomHistory] = useState<
+    { range: ReportWindow; group: AnalyticsGroupMode }[]
+  >([]);
+  const { startDate, endDate } = range;
   const [accountIds, setAccountIds] = useState<number[]>();
   const [categoryFilterIdsByMode, setCategoryFilterIdsByMode] = useState<CategoryFilterIdsByMode>({
     [CATEGORY_FILTER_MODES.INCLUDE]: [],
@@ -189,7 +165,7 @@ export default function AnalyticsPage() {
   const [categoryFilterMode, setCategoryFilterMode] = useState<CategoryFilterModeValue>(
     CATEGORY_FILTER_MODES.INCLUDE,
   );
-  const [pendingCategoryFilterId, setPendingCategoryFilterId] = useState('');
+
   const [cashFlowGroup, setCashFlowGroup] = useState<AnalyticsGroupMode>(CASH_FLOW_GROUPS.AUTO);
   const [drilldown, setDrilldown] = useState<DrilldownState | null>(null);
   const [drilldownSearch, setDrilldownSearch] = useState('');
@@ -200,48 +176,9 @@ export default function AnalyticsPage() {
     null,
   );
   const [drilldownVisibleCount, setDrilldownVisibleCount] = useState(DRILLDOWN_PAGE_SIZE);
-  const [expandedChart, setExpandedChart] = useState<ExpandedChart>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [chartView, setChartView] = useState<ChartView>('Cash flow');
   const [trendCategory, setTrendCategory] = useState('');
-  const drilldownRef = useRef<HTMLDivElement | null>(null);
-
-  const { startDate, endDate } = useMemo(() => {
-    const today = new Date();
-    switch (dateRange) {
-      case DATE_RANGES.THIS_MONTH:
-        return {
-          startDate: startOfMonth(today).toISOString(),
-          endDate: endOfMonth(today).toISOString(),
-        };
-      case DATE_RANGES.LAST_MONTH: {
-        const lastMonth = subMonths(today, 1);
-        return {
-          startDate: startOfMonth(lastMonth).toISOString(),
-          endDate: endOfMonth(lastMonth).toISOString(),
-        };
-      }
-      case DATE_RANGES.LAST_WEEK: {
-        const lastWeek = subWeeks(today, 1);
-        return {
-          startDate: startOfWeek(lastWeek).toISOString(),
-          endDate: endOfWeek(lastWeek).toISOString(),
-        };
-      }
-      case DATE_RANGES.THIS_YEAR:
-        return {
-          startDate: startOfYear(today).toISOString(),
-          endDate: endOfYear(today).toISOString(),
-        };
-      case DATE_RANGES.CUSTOM:
-        return {
-          startDate: customStartDate ? parseISO(customStartDate).toISOString() : null,
-          endDate: customEndDate ? endOfDay(parseISO(customEndDate)).toISOString() : null,
-        };
-      case DATE_RANGES.ALL_TIME:
-      default:
-        return { startDate: null, endDate: null };
-    }
-  }, [dateRange, customStartDate, customEndDate]);
-
   const { categories, addCategory } = useCategories();
   const { accounts } = useAccounts();
   const categoryFilterIds = useMemo(
@@ -276,51 +213,24 @@ export default function AnalyticsPage() {
     investments: 0,
     net: 0,
   };
-  const deferredTransactions = useDeferredValue(reportTransactions);
-  const deferredAnalysisTransactions = useDeferredValue(reportAnalysisTransactions);
-  const deferredAccounts = useDeferredValue(accounts);
-  const deferredCategories = useDeferredValue(categories);
-  const deferredCashFlow = useDeferredValue(analyticsReport?.cashFlow ?? []);
-  const deferredSpendingExplorer = useDeferredValue(analyticsReport?.spendingExplorer);
-  const deferredTopMerchants = useDeferredValue(analyticsReport?.topMerchants ?? []);
-  const deferredIncomeStreams = useDeferredValue(analyticsReport?.incomeStreams ?? []);
   const incomeByCategory = analyticsReport?.incomeByCategory ?? [];
-  const deferredInvestments = useDeferredValue(analyticsReport?.investments ?? []);
-  const deferredCategoryFilterIds = useDeferredValue(categoryFilterIds);
-  const deferredCategoryFilterMode = useDeferredValue(categoryFilterMode);
-  const deferredCashFlowGroup = useDeferredValue(cashFlowGroup);
-  const isAnalyticsWorking =
-    analyticsReportQuery.isFetching ||
-    reportTransactions !== deferredTransactions ||
-    reportAnalysisTransactions !== deferredAnalysisTransactions ||
-    (analyticsReport?.cashFlow ?? []) !== deferredCashFlow ||
-    analyticsReport?.spendingExplorer !== deferredSpendingExplorer ||
-    (analyticsReport?.topMerchants ?? []) !== deferredTopMerchants ||
-    (analyticsReport?.incomeStreams ?? []) !== deferredIncomeStreams ||
-    (analyticsReport?.investments ?? []) !== deferredInvestments ||
-    accounts !== deferredAccounts ||
-    categories !== deferredCategories ||
-    categoryFilterIds !== deferredCategoryFilterIds ||
-    categoryFilterMode !== deferredCategoryFilterMode ||
-    cashFlowGroup !== deferredCashFlowGroup;
-
   // Create a fast map for category lookup
   const categoryMap = useMemo(() => {
     const map: Record<string, CategorySummary> = {};
-    deferredCategories.forEach((c) => {
+    categories.forEach((c) => {
       map[c.id] = c;
     });
     return map;
-  }, [deferredCategories]);
+  }, [categories]);
 
-  const categoryScopedTransactions = deferredTransactions;
-  const analysisTransactions = deferredAnalysisTransactions;
+  const categoryScopedTransactions = reportTransactions;
+  const analysisTransactions = reportAnalysisTransactions;
   const totalIncome = reportSummary.income;
   const totalExpense = reportSummary.expenses;
   const filteredInternalMovement = reportSummary.internalMovement;
   const cashFlowRows = useMemo(
-    () => sortAnalyticsPeriodsChronologically(deferredCashFlow),
-    [deferredCashFlow],
+    () => sortAnalyticsPeriodsChronologically(analyticsReport?.cashFlow ?? []),
+    [analyticsReport?.cashFlow],
   );
   const trendCategories = [
     ...new Set(cashFlowRows.flatMap((row) => Object.keys(row.categoryAmounts))),
@@ -341,36 +251,12 @@ export default function AnalyticsPage() {
       ))}
     </select>
   );
-  const summaryMoney = (amount: number) =>
-    new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency: 'USD',
-      maximumFractionDigits: 0,
-    }).format(amount);
-
   const drilldownTransactions = useMemo(() => {
     if (!drilldown) return [];
     const sourceTransactions =
       drilldown.type === 'investmentPeriod' ? categoryScopedTransactions : analysisTransactions;
 
-    return sourceTransactions.filter((t) => {
-      if (drilldown.type === 'category') {
-        return drilldown.ids?.has(t.id);
-      }
-      if (drilldown.type === 'merchant') {
-        return drilldown.ids?.has(t.id);
-      }
-      if (drilldown.type === 'incomeStream') {
-        return drilldown.ids?.has(t.id);
-      }
-      if (drilldown.type === 'period') {
-        return drilldown.ids.has(t.id);
-      }
-      if (drilldown.type === 'investmentPeriod') {
-        return drilldown.ids.has(t.id);
-      }
-      return false;
-    });
+    return sourceTransactions.filter((t) => drilldown.ids.has(t.id));
   }, [analysisTransactions, categoryScopedTransactions, drilldown]);
 
   const visibleDrilldownTransactions = useMemo(() => {
@@ -421,11 +307,6 @@ export default function AnalyticsPage() {
   }, [visibleDrilldownTransactions]);
 
   const hasMoreDrilldownTransactions = drilldownVisibleCount < visibleDrilldownTransactions.length;
-
-  useEffect(() => {
-    if (!drilldown?.scrollIntoView) return;
-    drilldownRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }, [drilldown]);
 
   const confirmLargeDrilldownChange = (count: number, categoryName: string) => {
     if (count <= 50) return true;
@@ -502,20 +383,22 @@ export default function AnalyticsPage() {
     setDrilldownSort('date_desc');
     setPendingDrilldownCategoryValue(null);
     setDrilldownVisibleCount(DRILLDOWN_PAGE_SIZE);
+    resetDrilldownCategoryCreate();
     setDrilldown(nextDrilldown);
   };
 
-  const handlePeriodSelect = (period: AnalyticsPeriodRow) => {
-    if (typeof period.startDate === 'string' && typeof period.endDate === 'string') {
-      setCustomStartDate(period.startDate);
-      setCustomEndDate(period.endDate);
-      setDateRange(DATE_RANGES.CUSTOM);
-    }
-    setDrilldown(null);
-    setDrilldownSearch('');
-    setDrilldownSort('date_desc');
+  const changeRange = (next: ReportWindow, history: typeof zoomHistory = []) => {
+    setRange(next);
+    setZoomHistory(history);
+    resetAnalyticsSelection();
   };
-
+  const handlePeriodSelect = (period: AnalyticsPeriodRow) => {
+    if (typeof period.startDate !== 'string' || typeof period.endDate !== 'string') return;
+    const next = zoomWindow(range, period.startDate, period.endDate);
+    if (next.startDate === startDate && next.endDate === endDate) return;
+    changeRange(next, [...zoomHistory, { range, group: cashFlowGroup }]);
+    setCashFlowGroup(CASH_FLOW_GROUPS.AUTO);
+  };
   const resetAnalyticsSelection = () => {
     setPendingDrilldownCategoryValue(null);
     setDrilldown(null);
@@ -535,17 +418,6 @@ export default function AnalyticsPage() {
     }
   };
 
-  const handleDateRangeChange = (nextRange: DateRange) => {
-    if (nextRange === DATE_RANGES.CUSTOM && !customStartDate && !customEndDate) {
-      const today = new Date();
-      setCustomStartDate(toDateInput(startOfMonth(today)));
-      setCustomEndDate(toDateInput(endOfMonth(today)));
-    }
-
-    setDateRange(nextRange);
-    resetAnalyticsSelection();
-  };
-
   const addCategoryFilter = (
     categoryId: string,
     mode: CategoryFilterModeValue = categoryFilterMode,
@@ -560,7 +432,7 @@ export default function AnalyticsPage() {
         [mode]: current.includes(categoryId) ? current : [...current, categoryId],
       };
     });
-    setPendingCategoryFilterId('');
+
     if (options.resetSelection !== false) resetAnalyticsSelection();
   };
 
@@ -577,13 +449,13 @@ export default function AnalyticsPage() {
       ...previous,
       [categoryFilterMode]: [],
     }));
-    setPendingCategoryFilterId('');
+
     resetAnalyticsSelection();
   };
 
   const handleCategoryFilterModeChange = (nextMode: CategoryFilterModeValue) => {
     setCategoryFilterMode(nextMode);
-    setPendingCategoryFilterId('');
+
     resetAnalyticsSelection();
   };
 
@@ -594,31 +466,15 @@ export default function AnalyticsPage() {
     );
   };
 
-  const handleShiftMonthWindow = (direction: number) => {
-    if (!startDate || !endDate) return;
-
-    const spanMonths = getMonthSpan(startDate, endDate);
-    const nextStart = startOfMonth(addMonths(parseISO(startDate), direction * spanMonths));
-    const nextEnd = endOfMonth(addMonths(parseISO(endDate), direction * spanMonths));
-
-    setCustomStartDate(toDateInput(nextStart));
-    setCustomEndDate(toDateInput(nextEnd));
-    setDateRange(DATE_RANGES.CUSTOM);
-    resetAnalyticsSelection();
+  const activeDateLabel = windowLabel(range);
+  const previous = zoomHistory.at(-1);
+  const filtered = Boolean(startDate || endDate || accountIds || categoryFilterIds.length);
+  const resetFilters = () => {
+    changeRange(presetWindow('All time'));
+    setAccountIds(undefined);
+    setCategoryFilterIdsByMode({ include: [], exclude: [] });
+    setCategoryFilterMode('include');
   };
-
-  const handleResetToCurrentMonth = () => {
-    setCustomStartDate('');
-    setCustomEndDate('');
-    setDateRange(DATE_RANGES.THIS_MONTH);
-    resetAnalyticsSelection();
-  };
-
-  const activeDateLabel = useMemo(() => {
-    if (!startDate || !endDate) return 'All available dates';
-    return `${format(parseISO(startDate), 'MMM d, yyyy')} - ${format(parseISO(endDate), 'MMM d, yyyy')}`;
-  }, [startDate, endDate]);
-
   const handleInvestmentPeriodSelect = (period: AnalyticsPeriodRow) => {
     const investmentPeriod = period as InvestmentPeriodRow;
     openDrilldown({
@@ -630,15 +486,37 @@ export default function AnalyticsPage() {
 
   const renderAnalyticsFilters = (variant = 'page') => (
     <div className={`analytics-controls analytics-controls--${variant}`}>
-      <details className="analytics-category-menu">
-        <summary>
-          Categories
-          {categoryFilterIds.length
-            ? ` · ${categoryFilterIds.length} ${categoryFilterMode === 'exclude' ? 'excluded' : 'included'}`
-            : ' · All'}
-        </summary>
+      {previous && (
+        <button
+          type="button"
+          className="btn btn--ghost btn--sm zoom-back"
+          onClick={() => {
+            changeRange(previous.range, zoomHistory.slice(0, -1));
+            setCashFlowGroup(previous.group);
+          }}
+        >
+          <ArrowLeft size={14} />
+          Back to {windowLabel(previous.range)}
+        </button>
+      )}
+      <WindowPicker
+        key={activeDateLabel}
+        range={range}
+        onChange={(next, shift) => changeRange(next, shift ? zoomHistory : [])}
+      />
+      <FilterMenu
+        className="analytics-category-menu"
+        label={
+          <>
+            <Tags size={16} />
+            {categoryFilterIds.length
+              ? `${categoryFilterIds.length} ${categoryFilterMode === 'exclude' ? 'excluded' : 'included'}`
+              : 'Categories'}
+            <ChevronDown size={14} />
+          </>
+        }
+      >
         <div className="analytics-category-menu__content">
-          <span className="analytics-control__label">Categories</span>
           <div className="category-filter-control__row">
             <select
               className="input input--sm"
@@ -654,7 +532,7 @@ export default function AnalyticsPage() {
             </select>
             <select
               className="input input--sm"
-              value={pendingCategoryFilterId}
+              value=""
               onChange={(event) => addCategoryFilter(event.target.value)}
               aria-label="Add category filter"
             >
@@ -703,119 +581,134 @@ export default function AnalyticsPage() {
             </div>
           )}
         </div>
-      </details>
-
-      <label className="analytics-control analytics-control--range">
-        <span className="analytics-control__label">Range</span>
-        <Calendar size={18} className="text-muted" />
-        <select
-          className="input input--sm"
-          value={dateRange}
-          onChange={(e) => {
-            if (isDateRange(e.target.value)) handleDateRangeChange(e.target.value);
-          }}
-        >
-          {Object.values(DATE_RANGES).map((range) => (
-            <option key={range} value={range}>
-              {range}
-            </option>
-          ))}
-        </select>
-      </label>
-
-      {startDate && endDate && (
-        <div
-          className="analytics-control analytics-control--dates date-navigator"
-          aria-label="Date range navigation"
-        >
-          <button
-            className="btn btn--ghost btn--icon"
-            type="button"
-            disabled={!startDate || !endDate}
-            onClick={() => handleShiftMonthWindow(-1)}
-            aria-label="Previous month range"
-            title="Previous month range"
-          >
-            <ChevronLeft size={16} />
-          </button>
-          <div className="date-navigator__label" title={activeDateLabel}>
-            {activeDateLabel}
-          </div>
-          <button
-            className="btn btn--ghost btn--icon"
-            type="button"
-            disabled={!startDate || !endDate}
-            onClick={() => handleShiftMonthWindow(1)}
-            aria-label="Next month range"
-            title="Next month range"
-          >
-            <ChevronRight size={16} />
-          </button>
-          <button
-            className="btn btn--ghost btn--icon"
-            type="button"
-            onClick={handleResetToCurrentMonth}
-            aria-label="Reset to this month"
-            title="Reset to this month"
-          >
-            <RotateCcw size={15} />
-          </button>
-        </div>
+      </FilterMenu>
+      {filtered && (
+        <button type="button" className="btn btn--ghost btn--sm" onClick={resetFilters}>
+          Reset filters
+        </button>
       )}
-
-      {dateRange === DATE_RANGES.CUSTOM && (
-        <div className="analytics-control analytics-control--custom date-range-selector--custom">
-          <span className="analytics-control__label">Custom</span>
-          <input
-            className="input input--sm"
-            type="date"
-            value={customStartDate}
-            onChange={(event) => {
-              setCustomStartDate(event.target.value);
-              resetAnalyticsSelection();
-            }}
-            aria-label="Start date"
-          />
-          <span>to</span>
-          <input
-            className="input input--sm"
-            type="date"
-            value={customEndDate}
-            onChange={(event) => {
-              setCustomEndDate(event.target.value);
-              resetAnalyticsSelection();
-            }}
-            aria-label="End date"
-          />
-        </div>
-      )}
-
-      <label className="analytics-control analytics-control--group">
-        <span className="analytics-control__label">Group by</span>
-        <select
-          className="input input--sm"
-          value={cashFlowGroup}
-          onChange={(e) => {
-            if (isAnalyticsGroupMode(e.target.value)) setCashFlowGroup(e.target.value);
-          }}
-        >
-          {Object.values(CASH_FLOW_GROUPS).map((group) => (
-            <option key={group} value={group}>
-              {group}
-            </option>
-          ))}
-        </select>
-      </label>
     </div>
   );
-
-  const renderAnalyticsWorking = () =>
-    isAnalyticsWorking && (
-      <div className="analytics-working" role="status" aria-live="polite">
-        <span className="analytics-working__spinner" aria-hidden="true" />
-        <span>Recalculating analytics...</span>
+  const grouping = (
+    <label className="analytics-control analytics-control--group">
+      <span className="analytics-control__label">Group by</span>
+      <select
+        className="input input--sm"
+        value={cashFlowGroup}
+        onChange={(e) => {
+          if (isAnalyticsGroupMode(e.target.value)) setCashFlowGroup(e.target.value);
+        }}
+      >
+        {Object.values(CASH_FLOW_GROUPS).map((group) => (
+          <option key={group} value={group}>
+            {group}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+  const chart =
+    chartView === 'By period' ? (
+      <div className="cash-flow-table">
+        <div className="cash-flow-row cash-flow-labels">
+          <span>Period</span>
+          <span>Income</span>
+          <span>Spending</span>
+          <span>Net flow</span>
+          <span>Transactions</span>
+        </div>
+        {cashFlowRows.length > 0 ? (
+          cashFlowRows.map((row) => (
+            <button
+              key={row.key}
+              className="cash-flow-row"
+              onClick={() =>
+                openDrilldown({
+                  type: 'period',
+                  title: `${row.label} Cash Flow`,
+                  ids: new Set(row.transactionIds),
+                })
+              }
+            >
+              <span>{row.label}</span>
+              <span className="amount amount--positive">{formatCurrency(row.income)}</span>
+              <span className="amount amount--negative">{formatCurrency(row.expenses)}</span>
+              <span className={`amount ${getAmountClass(row.net)}`}>
+                {formatCurrency(row.net, true)}
+              </span>
+              <span>{row.transactionIds.length}</span>
+            </button>
+          ))
+        ) : (
+          <div className="empty-state-simple">No cash flow data for this period.</div>
+        )}
       </div>
+    ) : !cashFlowRows.length ? (
+      <p className="empty-state">No income or spending in this selection.</p>
+    ) : chartView === 'Cash flow' ? (
+      <IncomeVsExpense
+        showLegend={expanded}
+        rows={cashFlowRows}
+        onSelectPeriod={handlePeriodSelect}
+      />
+    ) : (
+      <SpendingTrends
+        rows={cashFlowRows}
+        comparedCategory={comparedTrendCategory}
+        onSelectPeriod={handlePeriodSelect}
+      />
     );
+  const controls = (
+    <div className="analytics-chart-header">
+      <div className="chart-switch" role="group" aria-label="Report view">
+        {(
+          [
+            ['Cash flow', ChartColumn],
+            ['Spending trend', ChartLine],
+            ['By period', List],
+          ] as const
+        ).map(([view, Icon]) => (
+          <button
+            type="button"
+            key={view}
+            aria-pressed={view === chartView}
+            onClick={() => setChartView(view)}
+          >
+            <Icon size={15} />
+            {view}
+          </button>
+        ))}
+      </div>
+      <div className="analytics-chart-actions">
+        {chartView === 'Spending trend' && renderTrendCategory()}
+        {grouping}
+        {!expanded && (
+          <button
+            type="button"
+            className="btn btn--ghost btn--icon btn--sm"
+            onClick={() => setExpanded(true)}
+            aria-label="Expand report"
+          >
+            <Maximize2 size={16} />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+  const loading = (
+    <div className="report-placeholder" role="status">
+      <span className="analytics-working__spinner" />
+      Loading report…
+    </div>
+  );
+  const failure = (
+    <div className="report-placeholder" role="alert">
+      Couldn’t load this report.
+      <button className="btn btn--secondary" onClick={() => void analyticsReportQuery.refetch()}>
+        Try again
+      </button>
+    </div>
+  );
 
   return (
     <div className="page analytics-page stagger-in">
@@ -831,383 +724,364 @@ export default function AnalyticsPage() {
       <div className="page__header analytics-page__header">
         <div>
           <h1 className="page__title">Analytics</h1>
-          <p className="page__subtitle">
-            Cash flow and spending. Follow the trends, then explore what’s behind them.
-          </p>
-        </div>
-
-        {renderAnalyticsFilters()}
-        {renderAnalyticsWorking()}
-      </div>
-
-      {filteredInternalMovement > 0 && (
-        <div className="analytics-scope-note">
-          <span>
-            Internal money movement totaling {formatCurrency(filteredInternalMovement)} is excluded
-            from spending and net flow, including credit card payments and transfers between your
-            own accounts.
-          </span>
-        </div>
-      )}
-
-      <div className="analytics-summary">
-        <div className="glass-card analytics-summary__item">
-          <span>Income received</span>
-          <strong>{summaryMoney(totalIncome)}</strong>
-          <small>{activeDateLabel}</small>
-        </div>
-        <div className="glass-card analytics-summary__item">
-          <span>Spending</span>
-          <strong>{summaryMoney(totalExpense)}</strong>
-          <small>{activeDateLabel}</small>
-        </div>
-        <div className="glass-card analytics-summary__item">
-          <span>Income minus spending</span>
-          <strong>{summaryMoney(reportSummary.net)}</strong>
-          <small>Not net worth · before investment movements</small>
-        </div>
-      </div>
-
-      <div className="analytics-category-review-link">
-        <span>Something look miscategorized?</span>
-        <Link to="/categories">Review categories →</Link>
-      </div>
-      <div className="analytics-grid">
-        <div className="analytics-card glass-card">
-          <div className="analytics-chart-header">
-            <h3 className="analytics-card__title">Income vs Expense</h3>
-            <button
-              className="btn btn--ghost btn--icon btn--sm"
-              type="button"
-              onClick={() => setExpandedChart('incomeExpense')}
-              aria-label="Expand Income vs Expense chart"
-            >
-              <Maximize2 size={16} />
-            </button>
-          </div>
-          <IncomeVsExpense rows={cashFlowRows} onSelectPeriod={handlePeriodSelect} />
-        </div>
-
-        <div className="analytics-card glass-card">
-          <div className="analytics-chart-header">
-            <h3 className="analytics-card__title">Spending Trends</h3>
-            <div className="analytics-chart-actions">
-              {renderTrendCategory()}
-              <button
-                className="btn btn--ghost btn--icon btn--sm"
-                type="button"
-                onClick={() => setExpandedChart('spendingTrends')}
-                aria-label="Expand Spending Trends chart"
-              >
-                <Maximize2 size={16} />
-              </button>
-            </div>
-          </div>
-          <SpendingTrends
-            rows={cashFlowRows}
-            comparedCategory={comparedTrendCategory}
-            onSelectPeriod={handlePeriodSelect}
-          />
-        </div>
-
-        <div className="analytics-card glass-card analytics-card--explorer">
-          <div className="analytics-card__heading">
-            <h3 className="analytics-card__title">Explore spending</h3>
-            <p>Follow the money from categories to merchants and the transactions behind them.</p>
-          </div>
-          <SpendingExplorer
-            key={JSON.stringify(analyticsInput)}
-            root={deferredSpendingExplorer}
-            saving={explorerChanges.pending}
-            renderTransactions={(node) => (
-              <SpendingTransactions
-                key={node.id}
-                scope={analyticsInput}
-                nodeId={node.id}
-                changes={explorerChanges}
-                onInspect={setInspectedId}
-              />
-            )}
-          />
-          <CategoryChangeFeedback state={explorerChanges} />
-        </div>
-        <section className="analytics-card glass-card analytics-card--income">
-          <div className="analytics-card__heading">
-            <h3 className="analytics-card__title">Income sources</h3>
-            <p>
-              Cash received by category · {activeDateLabel}. Payroll is deposited pay, not gross W-2
-              income.
+          {accountIds && (
+            <p className="page__subtitle">
+              {accountIds.length === 1
+                ? accounts.find((a) => a.id === accountIds[0])?.name
+                : accountIds.length + ' accounts selected'}
             </p>
-          </div>
-          {incomeByCategory.map((row) => (
-            <button
-              className="analytics-income-row"
-              key={row.id}
-              onClick={() =>
-                openDrilldown({
-                  type: 'category',
-                  id: row.id,
-                  title: `${row.name} income`,
-                  ids: new Set(row.transactionIds),
-                })
-              }
-            >
-              <span>{row.name}</span>
-              <strong>{summaryMoney(row.amount)}</strong>
-            </button>
-          ))}
-          {!incomeByCategory.length && (
-            <p className="category-workspace__hint">No income in this period.</p>
           )}
-          <details>
-            <summary>By payer / source</summary>
-            <IncomeStreams
-              rows={deferredIncomeStreams}
-              onSelectStream={(stream) =>
-                openDrilldown({
-                  type: 'incomeStream',
-                  id: stream.normalized,
-                  ids: new Set(stream.transactionIds),
-                  title: `${stream.name} Income`,
-                  aliases: stream.aliases,
-                })
-              }
-            />
-          </details>
-          <p className="analytics-scope-note">
-            Own-account transfers are excluded. Market gains are in{' '}
-            <Link to="/net-worth">Net Worth</Link> / <Link to="/performance">Performance</Link>.
-          </p>
-        </section>
-        <SecondaryReport title="Top merchants">
-          <TopMerchants
-            rows={deferredTopMerchants}
-            onSelectMerchant={(merchant) =>
-              openDrilldown({
-                type: 'merchant',
-                id: merchant.normalized,
-                ids: new Set(merchant.transactionIds),
-                title: `${merchant.name} Transactions`,
-                aliases: merchant.aliases,
-              })
-            }
-          />
-        </SecondaryReport>
-        <SecondaryReport title="Investment activity">
-          <p>
-            Investment movements are separate from cash flow. See{' '}
-            <Link to="/net-worth">Net Worth</Link> and <Link to="/performance">Performance</Link>{' '}
-            for balances and gains.
-          </p>
-          <InvestmentTrends
-            rows={deferredInvestments}
-            onSelectPeriod={handleInvestmentPeriodSelect}
-          />
-        </SecondaryReport>
+        </div>
+        {renderAnalyticsFilters()}
       </div>
 
-      <details className="analytics-secondary-details analytics-card glass-card analytics-card--table">
-        <summary>Cash flow by period</summary>
-        <div className="cash-flow-table">
-          {cashFlowRows.length > 0 ? (
-            cashFlowRows.map((row) => (
-              <button
-                key={row.key}
-                className="cash-flow-row"
-                onClick={() =>
+      {analyticsReportQuery.isError ? (
+        failure
+      ) : !analyticsReport ? (
+        loading
+      ) : !reportTransactions.length ? (
+        <section className="glass-card report-placeholder">
+          <ChartColumn size={36} />
+          <h2>{filtered ? 'No matching transactions' : 'See your cash flow'}</h2>
+          <p>
+            {filtered
+              ? 'Try another period or include more accounts and categories.'
+              : 'Import a statement or activity file to explore income and spending.'}
+          </p>
+          {filtered ? (
+            <button className="btn btn--secondary" onClick={resetFilters}>
+              Show all transactions
+            </button>
+          ) : (
+            <Link className="btn btn--primary" to="/import">
+              Import a file
+            </Link>
+          )}
+        </section>
+      ) : (
+        <>
+          <section className="glass-card flow-report" aria-label="Cash flow report">
+            <div className="analytics-summary">
+              <div className={reportSummary.net < 0 ? 'flow-net is-negative' : 'flow-net'}>
+                <span>Net cash flow</span>
+                <strong>{formatCurrency(reportSummary.net)}</strong>
+              </div>
+              <div>
+                <span>
+                  <i className="income-dot" />
+                  Income
+                </span>
+                <strong>{formatCurrency(totalIncome)}</strong>
+              </div>
+              <div>
+                <span>
+                  <i className="expense-dot" />
+                  Spending
+                </span>
+                <strong>{formatCurrency(totalExpense)}</strong>
+              </div>
+            </div>
+            {controls}
+            <div className="report-chart">{!expanded && chart}</div>
+            <div className="flow-caption">
+              <span>
+                {chartView === 'By period'
+                  ? 'Choose a row to see its transactions.'
+                  : 'Click a period or drag across the chart to zoom in.'}
+              </span>
+              <details>
+                <summary>How it’s calculated</summary>
+                <p>
+                  Net cash flow is income minus spending, before investments. Transfers between your
+                  accounts and card payments are excluded
+                  {filteredInternalMovement > 0
+                    ? ' (' + formatCurrency(filteredInternalMovement) + ')'
+                    : ''}
+                  . See <Link to="/net-worth">Net Worth</Link> for balances.
+                </p>
+              </details>
+            </div>
+          </section>
+          <div className="analytics-grid">
+            <div className="analytics-card glass-card analytics-card--explorer">
+              <div className="analytics-chart-header">
+                <h2 className="analytics-card__title">Explore spending</h2>
+                <Link className="review-link" to="/categories">
+                  Review categories <ChevronRight size={14} />
+                </Link>
+              </div>
+              <SpendingExplorer
+                key={JSON.stringify(analyticsInput)}
+                root={analyticsReport?.spendingExplorer}
+                saving={explorerChanges.pending}
+                renderTransactions={(node) => (
+                  <SpendingTransactions
+                    key={node.id}
+                    scope={analyticsInput}
+                    nodeId={node.id}
+                    changes={explorerChanges}
+                    onInspect={setInspectedId}
+                  />
+                )}
+              />
+              <CategoryChangeFeedback state={explorerChanges} />
+            </div>
+            <section className="analytics-card glass-card analytics-card--income">
+              <div className="analytics-card__heading">
+                <h3 className="analytics-card__title">Income sources</h3>
+                <p>Cash received by category · {activeDateLabel}. Payroll shows deposited pay.</p>
+              </div>
+              {incomeByCategory.map((row) => (
+                <button
+                  className="analytics-income-row"
+                  key={row.id}
+                  onClick={() =>
+                    openDrilldown({
+                      type: 'category',
+                      id: row.id,
+                      title: `${row.name} income`,
+                      ids: new Set(row.transactionIds),
+                    })
+                  }
+                >
+                  <span>{row.name}</span>
+                  <strong>{formatCurrency(row.amount)}</strong>
+                </button>
+              ))}
+              {!incomeByCategory.length && (
+                <p className="category-workspace__hint">No income in this period.</p>
+              )}
+              <details>
+                <summary>By payer / source</summary>
+                <IncomeStreams
+                  rows={analyticsReport?.incomeStreams}
+                  onSelectStream={(stream) =>
+                    openDrilldown({
+                      type: 'incomeStream',
+                      id: stream.normalized,
+                      ids: new Set(stream.transactionIds),
+                      title: `${stream.name} Income`,
+                      aliases: stream.aliases,
+                    })
+                  }
+                />
+              </details>
+              <p className="analytics-scope-note">
+                Own-account transfers are excluded. Market gains are in{' '}
+                <Link to="/net-worth">Net Worth</Link> / <Link to="/performance">Performance</Link>.
+              </p>
+            </section>
+            <SecondaryReport title="Top merchants">
+              <TopMerchants
+                rows={analyticsReport?.topMerchants}
+                onSelectMerchant={(merchant) =>
                   openDrilldown({
-                    type: 'period',
-                    title: `${row.label} Cash Flow`,
-                    scrollIntoView: true,
-                    ids: new Set(row.transactionIds),
+                    type: 'merchant',
+                    id: merchant.normalized,
+                    ids: new Set(merchant.transactionIds),
+                    title: `${merchant.name} Transactions`,
+                    aliases: merchant.aliases,
                   })
                 }
-              >
-                <span>{row.label}</span>
-                <span className="amount amount--positive">{formatCurrency(row.income)}</span>
-                <span className="amount amount--negative">{formatCurrency(row.expenses)}</span>
-                <span className={`amount ${getAmountClass(row.net)}`}>
-                  {formatCurrency(row.net, true)}
-                </span>
-                <span>{row.transactionIds.length} tx</span>
-              </button>
-            ))
-          ) : (
-            <div className="empty-state-simple">No cash flow data for this period.</div>
-          )}
-        </div>
-      </details>
-
-      {drilldown && (
-        <div className="analytics-card glass-card analytics-drilldown" ref={drilldownRef}>
-          <div className="analytics-drilldown__header">
-            <div>
-              <h3 className="analytics-card__title">{drilldown.title}</h3>
-              <p>
-                {Math.min(drilldownVisibleCount, visibleDrilldownTransactions.length)} shown
-                {visibleDrilldownTransactions.length !== drilldownTransactions.length &&
-                  ` of ${drilldownTransactions.length}`}{' '}
-                matching transaction{visibleDrilldownTransactions.length === 1 ? '' : 's'}
-              </p>
-              <div className="drilldown-total">
-                <span>Filtered total</span>
-                <strong className={`amount ${getAmountClass(drilldownFilteredTotal)}`}>
-                  {formatCurrency(drilldownFilteredTotal, true)}
-                </strong>
-              </div>
-              {(drilldown.aliases?.length ?? 0) > 1 && (
-                <div className="drilldown-aliases">
-                  {(drilldown.aliases ?? []).slice(0, 6).map((alias) => (
-                    <span key={alias}>{alias}</span>
-                  ))}
-                  {(drilldown.aliases?.length ?? 0) > 6 && (
-                    <span>+{(drilldown.aliases?.length ?? 0) - 6} more</span>
-                  )}
-                </div>
-              )}
-            </div>
-            <div className="bulk-category-action drilldown-actions">
-              <div>
-                <label htmlFor="bulkCategory">Bulk category edit</label>
-                <p>Applies to all {visibleDrilldownTransactions.length} visible drilldown rows.</p>
-              </div>
-              <GroupedCategorySelect
-                id="bulkCategory"
-                className="input input--sm"
-                value={drilldownCategorySelectValue}
-                disabled={visibleDrilldownTransactions.length === 0}
-                categories={categories.filter((category) => !isUncategorized(category))}
-                leadingOptions={[
-                  ...(drilldownCategoryValue === '__mixed__'
-                    ? [{ value: '__mixed__', label: 'Mixed categories' }]
-                    : []),
-                  { value: '', label: 'Uncategorized' },
-                ]}
-                trailingOptions={[{ value: '__add_custom__', label: '+ Add custom category' }]}
-                onChange={(value) => {
-                  if (value === '__add_custom__') {
-                    setIsCreatingDrilldownCategory(true);
-                    return;
-                  }
-                  resetDrilldownCategoryCreate();
-                  setPendingDrilldownCategoryValue(value);
-                }}
               />
-              <button
-                className="btn btn--secondary btn--sm bulk-category-action__apply"
-                type="button"
-                disabled={
-                  visibleDrilldownTransactions.length === 0 ||
-                  drilldownCategorySelectValue === '__mixed__' ||
-                  drilldownCategorySelectValue === drilldownCategoryValue
-                }
-                onClick={() => handleApplyDrilldownCategory()}
-              >
-                Apply to {visibleDrilldownTransactions.length}
-              </button>
-              {isCreatingDrilldownCategory && (
-                <form className="inline-create" onSubmit={handleCreateDrilldownCategory}>
-                  <input
-                    className="input input--sm inline-create__input"
-                    value={newDrilldownCategoryName}
-                    onChange={(event) => setNewDrilldownCategoryName(event.target.value)}
-                    placeholder="New category name"
-                    autoFocus
-                  />
-                  <div className="inline-create__actions">
-                    <button
-                      className="btn btn--primary btn--sm"
-                      type="submit"
-                      disabled={!newDrilldownCategoryName.trim()}
-                    >
-                      Add
-                    </button>
-                    <button
-                      className="btn btn--ghost btn--sm"
-                      type="button"
-                      onClick={resetDrilldownCategoryCreate}
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </form>
-              )}
-            </div>
-            <button
-              className="btn btn--ghost btn--icon"
-              onClick={() => setDrilldown(null)}
-              aria-label="Close drilldown"
-            >
-              <X size={18} />
-            </button>
+            </SecondaryReport>
+            <SecondaryReport title="Investment activity">
+              <p>
+                Investment movements are separate from cash flow. See{' '}
+                <Link to="/net-worth">Net Worth</Link> and{' '}
+                <Link to="/performance">Performance</Link> for balances and gains.
+              </p>
+              <InvestmentTrends
+                rows={analyticsReport?.investments}
+                onSelectPeriod={handleInvestmentPeriodSelect}
+              />
+            </SecondaryReport>
           </div>
-          <div className="drilldown-toolbar">
-            <label className="drilldown-search">
-              <Search size={14} />
-              <input
-                className="input input--sm"
-                value={drilldownSearch}
+        </>
+      )}
+      <Modal
+        isOpen={expanded}
+        title={chartView === 'Cash flow' ? 'Income and spending' : chartView}
+        onClose={() => setExpanded(false)}
+        maxWidth="calc(100vw - 48px)"
+        className="modal-container--fullscreen"
+      >
+        {renderAnalyticsFilters('modal')}
+        {controls}
+        <div className="analytics-expanded-chart">
+          {analyticsReportQuery.isError ? failure : !analyticsReport ? loading : chart}
+        </div>
+      </Modal>
+      {drilldown && (
+        <Modal isOpen title={drilldown.title} maxWidth="940px" onClose={() => setDrilldown(null)}>
+          <div className="analytics-drilldown">
+            <div className="analytics-drilldown__header">
+              <div>
+                <p>
+                  {loadedDrilldownTransactions.length} of {visibleDrilldownTransactions.length}{' '}
+                  matching transaction{visibleDrilldownTransactions.length === 1 ? '' : 's'}
+                </p>
+                <div className="drilldown-total">
+                  <span>Filtered total</span>
+                  <strong className={`amount ${getAmountClass(drilldownFilteredTotal)}`}>
+                    {formatCurrency(drilldownFilteredTotal, true)}
+                  </strong>
+                </div>
+                {(drilldown.aliases?.length ?? 0) > 1 && (
+                  <div className="drilldown-aliases">
+                    {(drilldown.aliases ?? []).slice(0, 6).map((alias) => (
+                      <span key={alias}>{alias}</span>
+                    ))}
+                    {(drilldown.aliases?.length ?? 0) > 6 && (
+                      <span>+{(drilldown.aliases?.length ?? 0) - 6} more</span>
+                    )}
+                  </div>
+                )}
+              </div>
+              <div className="bulk-category-action drilldown-actions">
+                <div>
+                  <label htmlFor="bulkCategory">Bulk category edit</label>
+                  <p>
+                    Applies to all {visibleDrilldownTransactions.length} matching transactions,
+                    including any below.
+                  </p>
+                </div>
+                <GroupedCategorySelect
+                  id="bulkCategory"
+                  className="input input--sm"
+                  value={drilldownCategorySelectValue}
+                  disabled={visibleDrilldownTransactions.length === 0}
+                  categories={categories.filter((category) => !isUncategorized(category))}
+                  leadingOptions={[
+                    ...(drilldownCategoryValue === '__mixed__'
+                      ? [{ value: '__mixed__', label: 'Mixed categories' }]
+                      : []),
+                    { value: '', label: 'Uncategorized' },
+                  ]}
+                  trailingOptions={[{ value: '__add_custom__', label: '+ Add custom category' }]}
+                  onChange={(value) => {
+                    if (value === '__add_custom__') {
+                      setIsCreatingDrilldownCategory(true);
+                      return;
+                    }
+                    resetDrilldownCategoryCreate();
+                    setPendingDrilldownCategoryValue(value);
+                  }}
+                />
+                <button
+                  className="btn btn--secondary btn--sm bulk-category-action__apply"
+                  type="button"
+                  disabled={
+                    visibleDrilldownTransactions.length === 0 ||
+                    drilldownCategorySelectValue === '__mixed__' ||
+                    drilldownCategorySelectValue === drilldownCategoryValue
+                  }
+                  onClick={() => handleApplyDrilldownCategory()}
+                >
+                  Apply to {visibleDrilldownTransactions.length}
+                </button>
+                {isCreatingDrilldownCategory && (
+                  <form className="inline-create" onSubmit={handleCreateDrilldownCategory}>
+                    <input
+                      className="input input--sm inline-create__input"
+                      value={newDrilldownCategoryName}
+                      onChange={(event) => setNewDrilldownCategoryName(event.target.value)}
+                      placeholder="New category name"
+                      autoFocus
+                    />
+                    <div className="inline-create__actions">
+                      <button
+                        className="btn btn--primary btn--sm"
+                        type="submit"
+                        disabled={!newDrilldownCategoryName.trim()}
+                      >
+                        Add
+                      </button>
+                      <button
+                        className="btn btn--ghost btn--sm"
+                        type="button"
+                        onClick={resetDrilldownCategoryCreate}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            </div>
+            <div className="drilldown-toolbar">
+              <label className="drilldown-search">
+                <Search size={14} />
+                <input
+                  className="input input--sm"
+                  value={drilldownSearch}
+                  onChange={(event) => {
+                    setDrilldownSearch(event.target.value);
+                    setPendingDrilldownCategoryValue(null);
+                    resetDrilldownCategoryCreate();
+                    setDrilldownVisibleCount(DRILLDOWN_PAGE_SIZE);
+                  }}
+                  aria-label="Search matching transactions"
+                  placeholder="Search matching transactions"
+                />
+              </label>
+              <select
+                className="input input--sm drilldown-sort"
+                aria-label="Sort matching transactions"
+                value={drilldownSort}
                 onChange={(event) => {
-                  setDrilldownSearch(event.target.value);
+                  const value = event.target.value;
+                  if (
+                    value === 'date_desc' ||
+                    value === 'date_asc' ||
+                    value === 'amount_desc' ||
+                    value === 'amount_asc'
+                  ) {
+                    setDrilldownSort(value);
+                  }
                   setDrilldownVisibleCount(DRILLDOWN_PAGE_SIZE);
                 }}
-                placeholder="Search matching transactions"
-              />
-            </label>
-            <select
-              className="input input--sm drilldown-sort"
-              value={drilldownSort}
-              onChange={(event) => {
-                const value = event.target.value;
-                if (
-                  value === 'date_desc' ||
-                  value === 'date_asc' ||
-                  value === 'amount_desc' ||
-                  value === 'amount_asc'
-                ) {
-                  setDrilldownSort(value);
-                }
-                setDrilldownVisibleCount(DRILLDOWN_PAGE_SIZE);
-              }}
+              >
+                <option value="date_desc">Newest first</option>
+                <option value="date_asc">Oldest first</option>
+                <option value="amount_desc">Highest cost first</option>
+                <option value="amount_asc">Lowest cost first</option>
+              </select>
+            </div>
+            <div
+              key={JSON.stringify([drilldownSearch, drilldownSort])}
+              className="drilldown-list drilldown-list--scrollable"
+              onScroll={handleDrilldownScroll}
             >
-              <option value="date_desc">Newest first</option>
-              <option value="date_asc">Oldest first</option>
-              <option value="amount_desc">Highest cost first</option>
-              <option value="amount_asc">Lowest cost first</option>
-            </select>
+              {loadedDrilldownTransactions.map((transaction) => (
+                <div key={transaction.id} className="drilldown-row">
+                  <span>{formatDate(transaction.date, 'medium')}</span>
+                  <button
+                    type="button"
+                    className="transaction-source-button truncate"
+                    onClick={() => setInspectedId(transaction.ledgerTransactionId)}
+                  >
+                    {transaction.label}
+                  </button>
+                  <span>
+                    {transaction.categoryId
+                      ? categoryMap[String(transaction.categoryId)]?.name || 'Uncategorized'
+                      : 'Uncategorized'}
+                  </span>
+                  <span className={`amount ${getAmountClass(transaction.amount)}`}>
+                    {formatCurrency(transaction.amount, true)}
+                  </span>
+                </div>
+              ))}
+              {hasMoreDrilldownTransactions && (
+                <div className="drilldown-footer">Scroll to load more transactions.</div>
+              )}
+              {visibleDrilldownTransactions.length === 0 && (
+                <div className="drilldown-footer">No matching transactions for this filter.</div>
+              )}
+            </div>
           </div>
-          <div
-            className="drilldown-list drilldown-list--scrollable"
-            onScroll={handleDrilldownScroll}
-          >
-            {loadedDrilldownTransactions.map((transaction) => (
-              <div key={transaction.id} className="drilldown-row">
-                <span>{formatDate(transaction.date, 'medium')}</span>
-                <button
-                  type="button"
-                  className="transaction-source-button truncate"
-                  onClick={() => setInspectedId(transaction.ledgerTransactionId)}
-                >
-                  {transaction.label}
-                </button>
-                <span>
-                  {transaction.categoryId
-                    ? categoryMap[String(transaction.categoryId)]?.name || 'Uncategorized'
-                    : 'Uncategorized'}
-                </span>
-                <span className={`amount ${getAmountClass(transaction.amount)}`}>
-                  {formatCurrency(transaction.amount, true)}
-                </span>
-              </div>
-            ))}
-            {hasMoreDrilldownTransactions && (
-              <div className="drilldown-footer">Scroll to load more transactions.</div>
-            )}
-            {visibleDrilldownTransactions.length === 0 && (
-              <div className="drilldown-footer">No matching transactions for this filter.</div>
-            )}
-          </div>
-        </div>
+        </Modal>
       )}
 
       {inspectedId && (
@@ -1217,47 +1091,6 @@ export default function AnalyticsPage() {
           onClose={() => setInspectedId(null)}
         />
       )}
-      <Modal
-        isOpen={expandedChart === 'incomeExpense'}
-        onClose={() => setExpandedChart(null)}
-        title="Income vs Expense"
-        maxWidth="calc(100vw - 48px)"
-        className="modal-container--fullscreen"
-      >
-        {renderAnalyticsFilters('modal')}
-        {renderAnalyticsWorking()}
-        <div className="analytics-expanded-chart">
-          <IncomeVsExpense
-            rows={cashFlowRows}
-            onSelectPeriod={(period) => {
-              setExpandedChart(null);
-              handlePeriodSelect(period);
-            }}
-          />
-        </div>
-      </Modal>
-
-      <Modal
-        isOpen={expandedChart === 'spendingTrends'}
-        onClose={() => setExpandedChart(null)}
-        title="Spending Trends"
-        maxWidth="calc(100vw - 48px)"
-        className="modal-container--fullscreen"
-      >
-        {renderAnalyticsFilters('modal')}
-        {renderAnalyticsWorking()}
-        <div className="analytics-modal-toolbar">{renderTrendCategory()}</div>
-        <div className="analytics-expanded-chart">
-          <SpendingTrends
-            rows={cashFlowRows}
-            comparedCategory={comparedTrendCategory}
-            onSelectPeriod={(period) => {
-              setExpandedChart(null);
-              handlePeriodSelect(period);
-            }}
-          />
-        </div>
-      </Modal>
     </div>
   );
 }

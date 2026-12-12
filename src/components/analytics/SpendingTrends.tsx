@@ -141,7 +141,7 @@ export default function SpendingTrends({
       <ResponsiveContainer width="100%" height="100%">
         <LineChart
           data={data}
-          margin={{ top: 10, right: 18, left: 12, bottom: 0 }}
+          margin={{ top: 10, right: 18, left: 0, bottom: 0 }}
           style={{ cursor: 'pointer' }}
           onClick={(state: unknown) => {
             const period = getActivePeriodPayload(state, data);
@@ -165,7 +165,7 @@ export default function SpendingTrends({
             fontSize={12}
             tickLine={false}
             axisLine={false}
-            width={72}
+            width="auto"
           />
           <Tooltip content={<CustomTooltip showTotalSpend={showTotalSpend} />} />
           <Legend
@@ -186,7 +186,8 @@ export default function SpendingTrends({
               name="Total Spend"
               stroke={TOTAL_SPEND_COLOR}
               strokeWidth={3}
-              dot={false}
+              dot={data.length === 1}
+              isAnimationActive={false}
               activeDot={{ r: 5, strokeWidth: 0 }}
             />
           )}
@@ -197,7 +198,8 @@ export default function SpendingTrends({
               dataKey={cat}
               stroke={COLORS[index % COLORS.length]}
               strokeWidth={1.8}
-              dot={false}
+              dot={data.length === 1}
+              isAnimationActive={false}
               activeDot={{ r: 4, strokeWidth: 0 }}
             />
           ))}

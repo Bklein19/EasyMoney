@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
@@ -15,6 +15,15 @@ interface ModalProps {
   className?: string;
 }
 
+// Detail dialogs can be opened from another report or dialog. Only the top
+// layer should accept input, and closing it should restore the point of entry.
+const layers: HTMLDivElement[] = [];
+function updateLayers() {
+  const root = document.getElementById('root');
+  if (root) root.inert = layers.length > 0;
+  for (const layer of layers) layer.inert = layer !== layers.at(-1);
+}
+
 const Modal = ({
   isOpen,
   onClose,
@@ -26,23 +35,22 @@ const Modal = ({
 }: ModalProps) => {
   const modalRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
+  useLayoutEffect(() => {
+    const layer = modalRef.current;
+    if (!isOpen || !layer) return;
+    const trigger = document.activeElement;
+    layers.push(layer);
+    updateLayers();
+    if (!layer.contains(document.activeElement)) layer.focus({ preventScroll: true });
+    return () => {
+      const wasTop = layers.at(-1) === layer;
+      layers.splice(layers.indexOf(layer), 1);
+      updateLayers();
+      if (wasTop && trigger instanceof HTMLElement && trigger.isConnected) {
+        trigger.focus({ preventScroll: true });
       }
     };
-
-    if (isOpen) {
-      document.addEventListener('keydown', handleEsc);
-      document.body.style.overflow = 'hidden';
-    }
-
-    return () => {
-      document.removeEventListener('keydown', handleEsc);
-      document.body.style.overflow = 'unset';
-    };
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -53,8 +61,26 @@ const Modal = ({
   };
 
   const content = (
-    <div className="modal-overlay" onClick={handleOverlayClick} aria-modal="true" role="dialog">
-      <div className={`modal-container ${className}`} ref={modalRef} style={{ maxWidth }}>
+    <div
+      className="modal-overlay"
+      ref={modalRef}
+      tabIndex={-1}
+      onClick={handleOverlayClick}
+      aria-modal="true"
+      aria-label={title}
+      role="dialog"
+      onKeyDown={(event) => {
+        if (
+          event.key === 'Escape' &&
+          !event.defaultPrevented &&
+          layers.at(-1) === event.currentTarget
+        ) {
+          event.stopPropagation();
+          onClose();
+        }
+      }}
+    >
+      <div className={`modal-container ${className}`} style={{ maxWidth }}>
         {title && (
           <div className="modal-header">
             <h2 className="modal-title">{title}</h2>
@@ -68,8 +94,6 @@ const Modal = ({
       </div>
     </div>
   );
-  // Glass cards use backdrop-filter, which otherwise traps fixed descendants
-  // inside the card. Dialogs belong to the viewport, not their caller's layout.
   return typeof document === 'undefined' ? content : createPortal(content, document.body);
 };
 

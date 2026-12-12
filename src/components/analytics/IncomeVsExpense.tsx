@@ -1,12 +1,12 @@
 import {
   BarChart,
+  Legend,
   Bar,
   XAxis,
   YAxis,
   CartesianGrid,
   Tooltip,
   ResponsiveContainer,
-  Legend,
 } from 'recharts';
 import PeriodClickOverlay, { type AnalyticsPeriodRow } from './PeriodClickOverlay';
 
@@ -25,6 +25,7 @@ interface IncomeVsExpenseRow extends CashflowRow, AnalyticsPeriodRow {
 
 interface IncomeVsExpenseProps {
   rows?: CashflowRow[];
+  showLegend?: boolean;
   onSelectPeriod?: (period: AnalyticsPeriodRow) => void;
 }
 
@@ -75,7 +76,11 @@ const CustomTooltip = ({ active, payload }: TooltipProps) => {
   return null;
 };
 
-export default function IncomeVsExpense({ rows = [], onSelectPeriod }: IncomeVsExpenseProps) {
+export default function IncomeVsExpense({
+  rows = [],
+  onSelectPeriod,
+  showLegend,
+}: IncomeVsExpenseProps) {
   const data = rows.map((row) => ({
     ...row,
     timeKey: row.key,
@@ -98,7 +103,9 @@ export default function IncomeVsExpense({ rows = [], onSelectPeriod }: IncomeVsE
       <ResponsiveContainer width="100%" height="100%">
         <BarChart
           data={data}
-          margin={{ top: 10, right: 10, left: 12, bottom: 0 }}
+          barGap={3}
+          barCategoryGap="20%"
+          margin={{ top: 10, right: 10, left: 0, bottom: 0 }}
           style={{ cursor: 'pointer' }}
           onClick={(state: unknown) => {
             const period = getActivePeriodPayload(state);
@@ -122,18 +129,17 @@ export default function IncomeVsExpense({ rows = [], onSelectPeriod }: IncomeVsE
             fontSize={12}
             tickLine={false}
             axisLine={false}
-            width={72}
+            width="auto"
           />
+          {showLegend && <Legend verticalAlign="top" iconType="circle" />}
           <Tooltip content={<CustomTooltip />} cursor={{ fill: 'var(--chart-cursor)' }} />
-          <Legend
-            wrapperStyle={{ paddingTop: '20px', fontSize: '12px', color: 'var(--text-secondary)' }}
-            iconType="circle"
-          />
+
           <Bar
             dataKey="Income"
             fill="var(--data-income)"
             radius={[4, 4, 0, 0]}
-            maxBarSize={40}
+            maxBarSize={68}
+            isAnimationActive={false}
             cursor="pointer"
             onClick={(entry: { payload?: AnalyticsPeriodRow }) =>
               entry.payload && onSelectPeriod?.(entry.payload)
@@ -141,9 +147,11 @@ export default function IncomeVsExpense({ rows = [], onSelectPeriod }: IncomeVsE
           />
           <Bar
             dataKey="Expense"
+            name="Spending"
             fill="var(--data-expense)"
             radius={[4, 4, 0, 0]}
-            maxBarSize={40}
+            maxBarSize={68}
+            isAnimationActive={false}
             cursor="pointer"
             onClick={(entry: { payload?: AnalyticsPeriodRow }) =>
               entry.payload && onSelectPeriod?.(entry.payload)
