@@ -255,6 +255,7 @@ function wellsFargoBrowserBindings(
       request: WellsFargoApiRequest,
       capturedResponse?: BrowserNativeResponse,
     ) => downloadWellsFargoArtifact(page, outputDir, plan, request, capturedResponse),
+    needsFreshLogin: (error: unknown) => headless && error instanceof WellsFargoSessionExpired,
     isAuthenticated: isWellsFargoAuthenticatedPage,
     mapAccounts: mapWellsFargoAccounts,
     openAccount: openWellsFargoAccount,
@@ -958,11 +959,76 @@ async function wellsFargoSummaryLinks(page: Page) {
   });
 }
 
+// The landing document contains the authenticated account inventory. A second
+// GET can redirect to a shell without it, so use only the current navigation.
+// Do not evaluate bank scripts or retain opaque account IDs or detail URLs.
+async function currentWellsFargoSummary(page: Page): Promise<string | undefined> {
+  const current = URL.parse(page.url());
+  if (
+    current?.origin !== accountSummaryOrigin ||
+    !/^\/accounts\/(?:start|inquiry\/summary\/home\/default)$/.test(current.pathname)
+  )
+    return;
+  try {
+    const document = (await page.requests()).findLast(
+      (request) => request.resourceType() === 'document' && request.frame() === page.mainFrame(),
+    );
+    if (!document || document.method() !== 'GET') return;
+    const url = new URL(document.url());
+    if (url.origin !== current.origin || url.pathname !== '/accounts/start') return;
+    const response = await document.response();
+    if (
+      !response ||
+      response.status() !== 200 ||
+      !/^text\/html\b/i.test(response.headers()['content-type'] ?? '')
+    )
+      return;
+    const html = await response.text();
+    if (current.href === page.url()) return html;
+  } catch {
+    // Playwright can evict earlier responses before interactive login finishes.
+    return;
+  }
+}
+
+export function wellsFargoAccountsFromSummary(
+  html: string,
+  planned: WellsFargoSyncAccount[],
+): WellsFargoRemoteAccount[] | undefined {
+  const assignment =
+    /\bwindow\._wfPayload\s*=\s*(\{[\s\S]*?\})\s*;?\s*(?=window\.|<\/script\s*>)/i.exec(html);
+  if (!assignment) return;
+  let accounts: unknown;
+  try {
+    accounts = JSON.parse(assignment[1]!).applicationData?.accountSummary?.accounts;
+  } catch {
+    throw new Error('Wells Fargo account summary data was unreadable');
+  }
+  if (accounts === undefined) return;
+  if (!Array.isArray(accounts)) throw new Error('Wells Fargo account list was invalid');
+  return planned.map(({ kind, last4 }) => {
+    const matches = accounts.filter(
+      (item) => typeof item?.maskedNumber === 'string' && item.maskedNumber.slice(-4) === last4,
+    );
+    if (matches.length !== 1 || planned.filter((item) => item.last4 === last4).length !== 1)
+      throw new Error('A Wells Fargo summary account was missing or ambiguous');
+    const item = matches[0];
+    const product = item.accountProfile?.accountProductName;
+    const observed = item.type === 'credit' ? 'credit-card' : item.type;
+    if (observed !== kind || typeof product !== 'string' || accountKindFromLabel(product) !== kind)
+      throw new Error('A Wells Fargo summary account did not match its routing identity');
+    return { kind, last4 };
+  });
+}
+
 export async function discoverWellsFargoAccounts(
   page: Page,
   planned: WellsFargoSyncAccount[],
 ): Promise<WellsFargoRemoteAccount[]> {
   validateWellsFargoSyncAccounts(planned);
+  const html = await currentWellsFargoSummary(page);
+  const accounts = html && wellsFargoAccountsFromSummary(html, planned);
+  if (accounts) return accounts;
   await ensureWellsFargoAccountSummary(page);
   const links = await wellsFargoSummaryLinks(page);
   return planned.map(({ kind, last4 }) => {
@@ -1050,6 +1116,30 @@ function wellsFargoAccountControls(page: Page) {
   return page.getByRole('link').filter({ hasText: /Account(?: number)? ending in/i });
 }
 
+class WellsFargoSessionExpired extends Error {
+  constructor() {
+    super('Your Wells Fargo session expired. Start the update again and sign in.');
+  }
+}
+
+function isWellsFargoDetailTimeout(response: Response): boolean {
+  const source = URL.parse(response.url());
+  if (
+    source?.origin !== accountSummaryOrigin ||
+    !source.pathname.startsWith('/accounts/inquiry/accountdetails/home/')
+  )
+    return false;
+  if (response.status() === 401) return true;
+  if (response.status() < 300 || response.status() >= 400) return false;
+  const location = response.headers().location;
+  const redirect = location && URL.parse(location, source);
+  return (
+    !!redirect &&
+    redirect.origin === accountSummaryOrigin &&
+    /^\/accounts\/[^/]+\/error\/session_timeout\/?$/i.test(redirect.pathname)
+  );
+}
+
 export async function clickWellsFargoAccountControl(
   page: Page,
   control: ReturnType<Page['getByRole']>,
@@ -1066,13 +1156,28 @@ export async function clickWellsFargoAccountControl(
       throw new Error('A Wells Fargo account control did not target an account detail page');
     }
   }
-  await control.click();
-  const revealedAccountDetails = await waitForWellsFargoAccountDetail(page, 30_000);
-  if (!revealedAccountDetails) {
-    if (options.allowUnsupportedDestination) return false;
-    throw new Error('A Wells Fargo account control did not reveal account details');
+  // The summary can remain visible while its detail XHR redirects to a
+  // timeout page. Arm the listener before the click, including fast redirects.
+  let notifyExpired: () => void;
+  const expired = new Promise<'expired'>((resolve) => {
+    notifyExpired = () => resolve('expired');
+  });
+  const checkSession = (response: Response) => {
+    if (isWellsFargoDetailTimeout(response)) notifyExpired();
+  };
+  page.on('response', checkSession);
+  try {
+    await control.click();
+    const result = await Promise.race([expired, waitForWellsFargoAccountDetail(page, 30_000)]);
+    if (result === 'expired') throw new WellsFargoSessionExpired();
+    if (!result) {
+      if (options.allowUnsupportedDestination) return false;
+      throw new Error('A Wells Fargo account control did not reveal account details');
+    }
+    return true;
+  } finally {
+    page.off('response', checkSession);
   }
-  return true;
 }
 
 function waitForWellsFargoAccountDetail(page: Page, timeout: number): Promise<boolean> {
@@ -3162,6 +3267,10 @@ export function buildWellsFargoBrowserProgram(
         unavailable,
       });
     } catch (error) {
+      if (!artifacts.length && bindings.needsFreshLogin?.(error)) {
+        report({ step: 'authentication', status: 'waiting', message: 'Sign in again to continue your Wells Fargo update' });
+        return JSON.stringify({status: 'login-required', action: 'Your Wells Fargo session expired. Sign in to continue.'});
+      }
       const diagnostic = bindings.safeError(error);
       report({ step: 'sync', status: 'failed', message: 'Wells Fargo sync failed', diagnostic });
       return JSON.stringify({ status: 'error', message: diagnostic });

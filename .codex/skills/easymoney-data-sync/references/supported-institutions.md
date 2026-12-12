@@ -80,9 +80,13 @@ Generic CSV recognition:
 Notes:
 - If the normalized filename is available, use it to improve account inference.
 - Activity exports should overlap safely.
-- The live connector is currently hybrid: account discovery, activity-form metadata,
-  and statement-list metadata still use the authenticated page; artifact bodies are
-  downloaded through the shared authenticated HTTP transport and parser-validated.
+- The connector is hybrid. On sign-in it reads the account inventory from the
+  original authenticated `/accounts/start` response when available. A fresh GET
+  can redirect without that inventory. Use the rendered tiles only as a fallback
+  for discovery. Verify the selected product again on the detail page.
+- A visible summary does not prove the session is still valid. A detail request
+  can redirect to a session timeout while the heading remains visible. Allow
+  interactive sign-in if the retained session fails before any download.
 - Account-summary cards can expose rewards SSO links whose accessible text also
   contains an account ending. Those links are not account-detail destinations and
   must be skipped during account discovery.
@@ -102,13 +106,19 @@ Notes:
   the surrounding HTML form action. Capture that request in memory, abort the
   duplicate browser download, replay it through the authenticated HTTP transport,
   and strictly decode the returned JSON/base64 CSV before parser validation.
-- Wells statement links are one-time requests. Capture the exact intercepted
-  response body through the shared browser transport and consume it once; never
-  replay the statement URL after the original response succeeds.
-- Next HTTP-migration experiment: observe the account-summary and request-metadata
-  endpoints in the production-owned session, then replace the remaining recurring
-  account clicks, date control updates, and statement-link reads once equivalent
-  direct requests are proven.
+- Use the shared HTTP transport once for each verified dated document link or
+  intercepted retrieval request. Consume an existing browser response as-is.
+  Never retry a one-time URL.
+- Account-detail navigation and date controls still generate the activity
+  request. A direct detail GET did not reproduce the site's JSON response.
+  Compare the request order and header names in a fresh authenticated session
+  before replacing those controls. Statement account and period selection still
+  generate the list requests. Verify how their account, period and document
+  keys correspond to the summary and dated PDFs before replacing the picker.
+- The December 2026 live harness validated three activity files and five PDFs
+  before statement account switching failed. The subsequent timeout prevented
+  live verification of the picker and transport changes. Recheck a full run
+  before claiming button readiness.
 
 ## Vanguard
 

@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
+import { EventEmitter } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -26,6 +27,7 @@ import {
   setWellsFargoActivityDates,
   selectWellsFargoStatements,
   validateWellsFargoArtifact,
+  wellsFargoAccountsFromSummary,
   wellsFargoAccountLast4FromLabel,
   wellsFargoActivityBodyFromApiResponse,
   wellsFargoActivityRequestFromForm,
@@ -445,6 +447,8 @@ test('Wells Fargo account navigation waits for detail controls instead of URL ch
   const waitedRoles: string[] = [];
   const page = {
     url: () => 'https://connect.secure.wellsfargo.com/accounts/inquiry/summary/home/default',
+    on() {},
+    off() {},
     waitForURL: async () => {
       waitForUrlCount += 1;
     },
@@ -505,6 +509,8 @@ test('Wells Fargo account navigation accepts authenticated detail controls witho
   };
   const page = {
     url: () => currentUrl,
+    on() {},
+    off() {},
     getByRole: (role: string, options?: { name?: RegExp }) => {
       if (role === 'heading' && options?.name) return summaryHeading;
       if (role === 'heading') return { allTextContents: async () => ['Everyday Checking'] };
@@ -1867,3 +1873,113 @@ test('Wells Fargo can switch statement accounts after an expanded selector survi
     await browser.close();
   }
 }, 15000);
+
+const summaryPlan = [
+  {
+    accountId: 1,
+    kind: 'credit-card' as const,
+    last4: '1234',
+    activityFrom: '2026-01-01',
+    activityThrough: '2026-02-01',
+    statementFrom: '2026-01-01',
+    statementThrough: '2026-02-01',
+  },
+];
+const summaryCard = {
+  type: 'credit',
+  maskedNumber: '...1234',
+  accountProfile: { accountProductName: 'Example Visa' },
+  accountId: 'opaque-fixture',
+};
+function summaryDocument(accounts: unknown[]) {
+  const payload = { applicationData: { accountSummary: { accounts } } };
+  return `<script>window._wfPayload = ${JSON.stringify(payload)};
+  window.otherData = {example:true};</script>`;
+}
+
+test('Wells Fargo discovery reads the signed-in response without requiring rendered tiles or another request', async () => {
+  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  try {
+    const page = await browser.newPage();
+    const visits: string[] = [];
+    await page.route('**/*', async (route) => {
+      visits.push(route.request().url());
+      await route.fulfill({
+        contentType: 'text/html; charset=utf-8',
+        body: summaryDocument([{ type: 'other', maskedNumber: '...5000' }, summaryCard]),
+      });
+    });
+    const start = 'https://connect.secure.wellsfargo.com/accounts/start';
+    await page.goto(start);
+    expect(await discoverWellsFargoAccounts(page, summaryPlan)).toEqual([
+      { kind: 'credit-card', last4: '1234' },
+    ]);
+    expect(visits).toEqual([start]);
+  } finally {
+    await browser.close();
+  }
+}, 10000);
+
+test('Wells Fargo summary fails closed for missing, conflicting or duplicated accounts', () => {
+  expect(wellsFargoAccountsFromSummary('<h1>Account Summary</h1>', summaryPlan)).toBeUndefined();
+  for (const accounts of [
+    [],
+    [summaryCard, summaryCard],
+    [{ ...summaryCard, type: 'checking' }],
+    [{ ...summaryCard, accountProfile: { accountProductName: 'Savings' } }],
+  ]) {
+    expect(() => wellsFargoAccountsFromSummary(summaryDocument(accounts), summaryPlan)).toThrow(
+      'Wells Fargo summary account',
+    );
+  }
+});
+
+test('Wells Fargo stops waiting on a detail timeout even when the account summary stays visible', async () => {
+  const origin = 'https://connect.secure.wellsfargo.com';
+  const events = new EventEmitter();
+  const page = Object.assign(events, {
+    url: () => origin + '/accounts/start',
+    getByRole: () => ({ first: () => ({ waitFor: () => new Promise(() => {}) }) }),
+  }) as unknown as Parameters<typeof clickWellsFargoAccountControl>[0];
+  const control = {
+    getAttribute: async () => '/accounts/start',
+    click: async () => {
+      events.emit('response', {
+        url: () => origin + '/accounts/inquiry/accountdetails/home/fixture',
+        status: () => 302,
+        headers: () => ({ location: '/accounts/inquiry/error/session_timeout?private=fixture' }),
+      });
+    },
+  } as unknown as Parameters<typeof clickWellsFargoAccountControl>[1];
+  await expect(clickWellsFargoAccountControl(page, control)).rejects.toThrow(
+    'Your Wells Fargo session expired',
+  );
+  expect(events.listenerCount('response')).toBe(0);
+  expect(page.url()).toBe(origin + '/accounts/start');
+});
+
+test('Wells Fargo returns an expired saved session to the interactive sign-in flow once', async () => {
+  const program = Function(
+    `return (${buildWellsFargoBrowserProgram({ accounts: summaryPlan })})`,
+  )();
+  const events: WellsFargoProgressEvent[] = [];
+  const expiry = new Error('expired');
+  const bindings = {
+    report: (event: WellsFargoProgressEvent) => events.push(event),
+    isAuthenticated: async () => true,
+    discoverAccounts: async () => summaryPlan,
+    mapAccounts: mapWellsFargoAccounts,
+    openAccount: async () => {
+      throw expiry;
+    },
+    needsFreshLogin: (error: unknown) => error === expiry,
+    safeError: () => 'Expired in interactive session',
+  };
+  const result = JSON.parse(await program({}, () => {}, bindings));
+  expect(result.status).toBe('login-required');
+  expect(events.at(-1)).toMatchObject({ step: 'authentication', status: 'waiting' });
+  const interactive = JSON.parse(
+    await program({}, () => {}, { ...bindings, needsFreshLogin: () => false }),
+  );
+  expect(interactive).toEqual({ status: 'error', message: 'Expired in interactive session' });
+});
