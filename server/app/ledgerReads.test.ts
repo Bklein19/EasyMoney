@@ -124,7 +124,7 @@ test('all card spellings report debt and no investment gains', () => {
   }
 });
 
-test('reads never overwrite the ledger or resurrect legacy rows; annotations use only ledger identities', () => {
+test('reads never overwrite the ledger or resurrect legacy rows; annotations use only ledger identities', async () => {
   initDatabase();
   const db = getDb();
   const accountId = insertRow('accounts', {
@@ -167,7 +167,7 @@ test('reads never overwrite the ledger or resurrect legacy rows; annotations use
   getNetWorthReport();
   getInvestmentNetWorthReport();
   getSavingsRateReport();
-  getAnalyticsReport({ accountId });
+  await getAnalyticsReport({ accountId });
   expect(changes()).toBe(before);
   expect(() => categorizeTransactions({ transactionIds: [orphan], categoryId })).toThrow(
     'active ledger',

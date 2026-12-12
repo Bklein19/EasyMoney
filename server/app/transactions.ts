@@ -482,6 +482,16 @@ function getTransactionCategoryUndoChanges(undoOperationId: string | number): Ca
     .filter((change) => change.transactionId);
 }
 
+/** Reports compute their own aggregates. Read the matching ledger once in display order. */
+export function reportTransactions(options: ListTransactionsOptions) {
+  const { where, params } = buildTransactionFilter(options);
+  const orderBy = orderByFor(optionalString(options.sortBy));
+  const rows = getDb()
+    .prepare(`${transactionSelect} ${where} ORDER BY ${orderBy}`)
+    .all(params) as LedgerTransactionRow[];
+  return rows.map(toTransactionListItem);
+}
+
 export function listTransactions(options: ListTransactionsOptions = {}): TransactionListResponse {
   const { where, params } = buildTransactionFilter(options);
   const limit = clampLimit(optionalNumber(options.limit));

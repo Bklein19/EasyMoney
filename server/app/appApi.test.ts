@@ -3481,6 +3481,8 @@ test('trpc analytics report aggregates backend-owned cashflow semantics', async 
     expect.objectContaining({ id: String(diningId), name: 'Dining', amount: 25 }),
   ]);
   expect(report.spendingExplorer).toMatchObject({ amountCents: 2500, transactionIds: [cafeId] });
+  const overview = await caller.analytics.report({ ...report.input, includeTransactions: false });
+  expect(overview).toEqual({ ...report, transactions: [], analysisTransactionIds: [] });
   expect(report.analysisTransactionIds.sort()).toEqual([Number(cafeId), Number(payrollId)].sort());
   expect(report.transactions.find((row) => row.id === cafeId)).toMatchObject({
     label: 'Blue Cafe',

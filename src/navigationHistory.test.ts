@@ -124,3 +124,26 @@ test('reload does not duplicate entries and explicit deep links win over saved h
   expect(deepLink.url()).toBe('/backups#history');
   expect(deepLink.entries).toHaveLength(1);
 });
+
+test('a long saved session leaves room to navigate immediately after relaunch', async () => {
+  const first = browser();
+  await restoreNavigation(first.target);
+  for (let i = 1; i <= 200; i++) first.history.pushState({ idx: i }, '', '/transactions?page=' + i);
+  first.history.go(-60);
+  await Promise.resolve();
+  const next = browser(first.storage);
+  await restoreNavigation(next.target);
+  expect(next.entries.length).toBeLessThanOrEqual(40);
+  expect(next.url()).toBe('/transactions?page=140');
+  next.history.go(1);
+  await Promise.resolve();
+  expect(next.url()).toBe('/transactions?page=141');
+  next.history.go(-2);
+  await Promise.resolve();
+  expect(next.url()).toBe('/transactions?page=139');
+  next.history.pushState({}, '', '/accounts');
+  expect(next.url()).toBe('/accounts');
+  const third = browser(next.storage);
+  await restoreNavigation(third.target);
+  expect(third.url()).toBe('/accounts');
+});

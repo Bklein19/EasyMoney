@@ -12,7 +12,7 @@ import {
 } from 'date-fns';
 import { listAccounts } from './accounts.ts';
 import { listCategories } from './categories.ts';
-import { listTransactions } from './transactions.ts';
+import { listTransactions, reportTransactions } from './transactions.ts';
 import { resolveAutoGrouping } from './analyticsGrouping.ts';
 import { buildSpendingTree } from './spendingExplorer.ts';
 import {
@@ -20,8 +20,6 @@ import {
   buildCategoryMap,
   getTransactionFlow,
   isExpense,
-  isIncome,
-  isInvestmentMovement,
 } from './transactionSemantics.ts';
 import type { ListTransactionsOptions, TransactionListItem } from './types';
 
@@ -69,12 +67,11 @@ function resolveGrouping(transactions: TransactionListItem[], groupMode: Analyti
   if (groupMode === 'Monthly') return { labelFormat: 'MMM yyyy', keyFormat: 'yyyy-MM' };
   if (groupMode === 'Yearly') return { labelFormat: 'yyyy', keyFormat: 'yyyy' };
 
-  const dates = transactions.map((transaction) => new Date(transaction.date).getTime());
-  const diffDays = dates.length
-    ? (Math.max(...dates) - Math.min(...dates)) / (1000 * 60 * 60 * 24)
-    : 0;
-
-  return resolveAutoGrouping(diffDays);
+  // The ledger query is date-descending, and filtering preserves its order.
+  if (!transactions.length) return resolveAutoGrouping(0);
+  const newest = new Date(transactions[0].date).getTime();
+  const oldest = new Date(transactions[transactions.length - 1].date).getTime();
+  return resolveAutoGrouping((newest - oldest) / 86400000);
 }
 
 function periodFor(date: string, keyFormat: string, labelFormat: string) {
@@ -150,8 +147,8 @@ function analyticsContext(input: AnalyticsReportInput) {
     accountId: input.accountId,
     accountIds: input.accountIds,
   };
-  const transactionResponse = listTransactions(query);
-  const categoryScopedTransactions = applyCategoryFilter(transactionResponse.transactions, input);
+
+  const categoryScopedTransactions = applyCategoryFilter(reportTransactions(query), input);
   const accountMap = buildAccountMap(listAccounts({ includeArchived: true }).accounts);
   const categories = listCategories().categories;
   const categoryMap = buildCategoryMap(categories);
@@ -205,18 +202,15 @@ export function getSpendingExplorerTransactions(input: {
   });
 }
 
-export function getAnalyticsReport(input: AnalyticsReportInput = {}) {
+export async function getAnalyticsReport(
+  input: AnalyticsReportInput = {},
+  includeTransactions = true,
+) {
   const { categoryScopedTransactions, accountMap, categories, categoryMap } =
     analyticsContext(input);
-  const analysisTransactions = categoryScopedTransactions.filter((transaction) => {
-    const flow = getTransactionFlow(transaction, accountMap, categoryMap);
-    return (
-      flow !== 'transfer' &&
-      flow !== 'card_payment' &&
-      flow !== 'internal_transfer' &&
-      flow !== 'investment'
-    );
-  });
+  const analysisTransactionIds: number[] = [];
+  const expenses: TransactionListItem[] = [];
+  const periods = new Map<string, ReturnType<typeof periodFor>>();
 
   const summary = {
     income: 0,
@@ -226,17 +220,6 @@ export function getAnalyticsReport(input: AnalyticsReportInput = {}) {
     net: 0,
     transactionCount: categoryScopedTransactions.length,
   };
-
-  for (const transaction of categoryScopedTransactions) {
-    const flow = getTransactionFlow(transaction, accountMap, categoryMap);
-    if (flow === 'income') summary.income += transaction.amount;
-    else if (flow === 'expense') summary.expenses += Math.abs(transaction.amount);
-    else if (flow === 'investment') summary.investments += Math.abs(transaction.amount);
-    else if (flow === 'transfer' || flow === 'card_payment' || flow === 'internal_transfer') {
-      summary.internalMovement += Math.abs(transaction.amount);
-    }
-  }
-  summary.net = summary.income - summary.expenses;
 
   const { labelFormat, keyFormat } = resolveGrouping(
     categoryScopedTransactions,
@@ -301,8 +284,40 @@ export function getAnalyticsReport(input: AnalyticsReportInput = {}) {
     { id: string; name: string; amount: number; transactionIds: number[] }
   >();
 
+  let processed = 0;
   for (const transaction of categoryScopedTransactions) {
-    const period = periodFor(transaction.date, keyFormat, labelFormat);
+    // All ledger reads are complete. Give the desktop event loop time to process
+    // navigation and other requests while aggregating a large snapshot.
+    if (++processed % 512 === 0) await Bun.sleep(0);
+
+    const flow = getTransactionFlow(transaction, accountMap, categoryMap);
+    if (flow === 'income') summary.income += transaction.amount;
+    else if (flow === 'expense') summary.expenses += Math.abs(transaction.amount);
+    else if (flow === 'investment') summary.investments += Math.abs(transaction.amount);
+    else if (flow === 'transfer' || flow === 'card_payment' || flow === 'internal_transfer') {
+      summary.internalMovement += Math.abs(transaction.amount);
+    }
+    if (flow === 'expense') expenses.push(transaction);
+    if (
+      includeTransactions &&
+      flow !== 'transfer' &&
+      flow !== 'card_payment' &&
+      flow !== 'internal_transfer' &&
+      flow !== 'investment'
+    )
+      analysisTransactionIds.push(transaction.id);
+    // The ledger stores calendar days. A monthly or yearly label is shared
+    // by every day in that period. Leave timestamp inputs to parseISO.
+    const date = transaction.date;
+    const cacheKey =
+      date.length === 10 && (keyFormat === 'yyyy' || keyFormat === 'yyyy-MM')
+        ? date.slice(0, keyFormat.length)
+        : date;
+    let period = periods.get(cacheKey);
+    if (!period) {
+      period = periodFor(transaction.date, keyFormat, labelFormat);
+      periods.set(cacheKey, period);
+    }
     const periodRow = cashFlowByPeriod.get(period.key) ?? {
       key: period.key,
       label: period.label,
@@ -314,8 +329,8 @@ export function getAnalyticsReport(input: AnalyticsReportInput = {}) {
       categoryAmounts: {},
       transactionIds: [],
     };
-    if (isIncome(transaction, accountMap, categoryMap)) periodRow.income += transaction.amount;
-    if (isExpense(transaction, accountMap, categoryMap)) {
+    if (flow === 'income') periodRow.income += transaction.amount;
+    if (flow === 'expense') {
       const amount = Math.abs(transaction.amount);
       const name = categoryName(transaction);
       periodRow.expenses += amount;
@@ -325,7 +340,7 @@ export function getAnalyticsReport(input: AnalyticsReportInput = {}) {
     periodRow.transactionIds.push(transaction.id);
     cashFlowByPeriod.set(period.key, periodRow);
 
-    if (isExpense(transaction, accountMap, categoryMap)) {
+    if (flow === 'expense') {
       const key = categoryKey(transaction);
       const categoryRow = spendingByCategory.get(key) ?? {
         id: key,
@@ -352,7 +367,7 @@ export function getAnalyticsReport(input: AnalyticsReportInput = {}) {
       merchants.set(normalized, merchantRow);
     }
 
-    if (isIncome(transaction, accountMap, categoryMap)) {
+    if (flow === 'income') {
       const categoryId = categoryKey(transaction);
       const categoryIncome = incomeByCategory.get(categoryId) ?? {
         id: categoryId,
@@ -377,37 +392,32 @@ export function getAnalyticsReport(input: AnalyticsReportInput = {}) {
       incomeStreams.set(normalized, incomeRow);
     }
 
-    if (isInvestmentMovement(transaction, accountMap, categoryMap)) {
-      const investmentPeriod = periodFor(transaction.date, keyFormat, labelFormat);
-      const investmentRow = investmentsByPeriod.get(investmentPeriod.key) ?? {
-        key: investmentPeriod.key,
-        label: investmentPeriod.label,
+    if (flow === 'investment') {
+      const investmentRow = investmentsByPeriod.get(period.key) ?? {
+        key: period.key,
+        label: period.label,
         amount: 0,
         transactionIds: [],
       };
       investmentRow.amount += Math.abs(transaction.amount);
       investmentRow.transactionIds.push(transaction.id);
-      investmentsByPeriod.set(investmentPeriod.key, investmentRow);
+      investmentsByPeriod.set(period.key, investmentRow);
     }
   }
 
+  summary.net = summary.income - summary.expenses;
   return {
     input,
     summary,
     cashFlow: [...cashFlowByPeriod.values()].sort((a, b) => a.key.localeCompare(b.key)),
     spendingByCategory: [...spendingByCategory.values()].sort((a, b) => b.amount - a.amount),
-    spendingExplorer: buildSpendingTree(
-      categoryScopedTransactions.filter((transaction) =>
-        isExpense(transaction, accountMap, categoryMap),
-      ),
-      categories,
-    ),
+    spendingExplorer: buildSpendingTree(expenses, categories),
     topMerchants: [...merchants.values()].sort((a, b) => b.amount - a.amount).slice(0, 10),
     incomeStreams: [...incomeStreams.values()].sort((a, b) => b.amount - a.amount),
     incomeByCategory: [...incomeByCategory.values()].sort((a, b) => b.amount - a.amount),
     investments: [...investmentsByPeriod.values()].sort((a, b) => a.key.localeCompare(b.key)),
-    transactions: categoryScopedTransactions.map(analyticsTransaction),
+    transactions: includeTransactions ? categoryScopedTransactions.map(analyticsTransaction) : [],
     // Preserve backend flow decisions without sending the same rows a second time.
-    analysisTransactionIds: analysisTransactions.map((transaction) => transaction.id),
+    analysisTransactionIds,
   };
 }

@@ -805,7 +805,7 @@ export const appRouter = t.router({
   analytics: t.router({
     spendingExplorer: t.procedure
       .input(analyticsInput.optional())
-      .query(({ input }) => getAnalyticsReport(input ?? {}).spendingExplorer),
+      .query(async ({ input }) => (await getAnalyticsReport(input ?? {}, false)).spendingExplorer),
     spendingTransactions: t.procedure
       .input(
         z.object({
@@ -818,8 +818,11 @@ export const appRouter = t.router({
       )
       .query(({ input }) => getSpendingExplorerTransactions(input)),
     report: t.procedure
-      .input(analyticsInput.optional())
-      .query(({ input }) => getAnalyticsReport(input ?? {})),
+      .input(analyticsInput.extend({ includeTransactions: z.boolean().optional() }).optional())
+      .query(({ input }) => {
+        const { includeTransactions, ...scope } = input ?? {};
+        return getAnalyticsReport(scope, includeTransactions);
+      }),
   }),
 });
 

@@ -69,6 +69,7 @@ type DrilldownSort = 'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc';
 type ChartView = 'Cash flow' | 'Spending trend' | 'By period';
 
 interface AnalyticsSummary {
+  transactionCount: number;
   income: number;
   expenses: number;
   internalMovement: number;
@@ -196,16 +197,23 @@ export default function AnalyticsPage() {
     }),
     [accountIds, cashFlowGroup, categoryFilterIds, categoryFilterMode, endDate, startDate],
   );
-  const analyticsReportQuery = useQuery(trpc.analytics.report.queryOptions(analyticsInput));
+  // A report can span years. Keep individual names and notes out of the initial view.
+  const analyticsReportQuery = useQuery(
+    trpc.analytics.report.queryOptions({ ...analyticsInput, includeTransactions: false }),
+  );
+  const detailQuery = useQuery({
+    ...trpc.analytics.report.queryOptions(analyticsInput),
+    enabled: !!drilldown,
+  });
   const analyticsReport = analyticsReportQuery.data as AnalyticsReport | undefined;
   const reportTransactions = useMemo(
-    () => analyticsReport?.transactions ?? [],
-    [analyticsReport?.transactions],
+    () => detailQuery.data?.transactions ?? [],
+    [detailQuery.data?.transactions],
   );
   const reportAnalysisTransactions = useMemo(() => {
-    const ids = new Set(analyticsReport?.analysisTransactionIds ?? []);
+    const ids = new Set(detailQuery.data?.analysisTransactionIds ?? []);
     return reportTransactions.filter((transaction) => ids.has(transaction.id));
-  }, [analyticsReport?.analysisTransactionIds, reportTransactions]);
+  }, [detailQuery.data?.analysisTransactionIds, reportTransactions]);
   const reportSummary = analyticsReport?.summary ?? {
     income: 0,
     expenses: 0,
@@ -739,7 +747,7 @@ export default function AnalyticsPage() {
         failure
       ) : !analyticsReport ? (
         loading
-      ) : !reportTransactions.length ? (
+      ) : !analyticsReport.summary.transactionCount ? (
         <section className="glass-card report-placeholder">
           <ChartColumn size={36} />
           <h2>{filtered ? 'No matching transactions' : 'See your cash flow'}</h2>
@@ -914,173 +922,190 @@ export default function AnalyticsPage() {
       </Modal>
       {drilldown && (
         <Modal isOpen title={drilldown.title} maxWidth="940px" onClose={() => setDrilldown(null)}>
-          <div className="analytics-drilldown">
-            <div className="analytics-drilldown__header">
-              <div>
-                <p>
-                  {loadedDrilldownTransactions.length} of {visibleDrilldownTransactions.length}{' '}
-                  matching transaction{visibleDrilldownTransactions.length === 1 ? '' : 's'}
-                </p>
-                <div className="drilldown-total">
-                  <span>Filtered total</span>
-                  <strong className={`amount ${getAmountClass(drilldownFilteredTotal)}`}>
-                    {formatCurrency(drilldownFilteredTotal, true)}
-                  </strong>
-                </div>
-                {(drilldown.aliases?.length ?? 0) > 1 && (
-                  <div className="drilldown-aliases">
-                    {(drilldown.aliases ?? []).slice(0, 6).map((alias) => (
-                      <span key={alias}>{alias}</span>
-                    ))}
-                    {(drilldown.aliases?.length ?? 0) > 6 && (
-                      <span>+{(drilldown.aliases?.length ?? 0) - 6} more</span>
-                    )}
-                  </div>
-                )}
-              </div>
-              <div className="bulk-category-action drilldown-actions">
-                <div>
-                  <label htmlFor="bulkCategory">Bulk category edit</label>
-                  <p>
-                    Applies to all {visibleDrilldownTransactions.length} matching transactions,
-                    including any below.
-                  </p>
-                </div>
-                <GroupedCategorySelect
-                  id="bulkCategory"
-                  className="input input--sm"
-                  value={drilldownCategorySelectValue}
-                  disabled={visibleDrilldownTransactions.length === 0}
-                  categories={categories.filter((category) => !isUncategorized(category))}
-                  leadingOptions={[
-                    ...(drilldownCategoryValue === '__mixed__'
-                      ? [{ value: '__mixed__', label: 'Mixed categories' }]
-                      : []),
-                    { value: '', label: 'Uncategorized' },
-                  ]}
-                  trailingOptions={[{ value: '__add_custom__', label: '+ Add custom category' }]}
-                  onChange={(value) => {
-                    if (value === '__add_custom__') {
-                      setIsCreatingDrilldownCategory(true);
-                      return;
-                    }
-                    resetDrilldownCategoryCreate();
-                    setPendingDrilldownCategoryValue(value);
-                  }}
-                />
-                <button
-                  className="btn btn--secondary btn--sm bulk-category-action__apply"
-                  type="button"
-                  disabled={
-                    visibleDrilldownTransactions.length === 0 ||
-                    drilldownCategorySelectValue === '__mixed__' ||
-                    drilldownCategorySelectValue === drilldownCategoryValue
-                  }
-                  onClick={() => handleApplyDrilldownCategory()}
-                >
-                  Apply to {visibleDrilldownTransactions.length}
-                </button>
-                {isCreatingDrilldownCategory && (
-                  <form className="inline-create" onSubmit={handleCreateDrilldownCategory}>
-                    <input
-                      className="input input--sm inline-create__input"
-                      value={newDrilldownCategoryName}
-                      onChange={(event) => setNewDrilldownCategoryName(event.target.value)}
-                      placeholder="New category name"
-                      autoFocus
-                    />
-                    <div className="inline-create__actions">
-                      <button
-                        className="btn btn--primary btn--sm"
-                        type="submit"
-                        disabled={!newDrilldownCategoryName.trim()}
-                      >
-                        Add
-                      </button>
-                      <button
-                        className="btn btn--ghost btn--sm"
-                        type="button"
-                        onClick={resetDrilldownCategoryCreate}
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </form>
-                )}
-              </div>
+          {detailQuery.isError ? (
+            <div role="alert" className="report-placeholder">
+              Couldn’t load transactions.
+              <button
+                type="button"
+                className="btn btn--secondary"
+                onClick={() => void detailQuery.refetch()}
+              >
+                Try again
+              </button>
             </div>
-            <div className="drilldown-toolbar">
-              <label className="drilldown-search">
-                <Search size={14} />
-                <input
-                  className="input input--sm"
-                  value={drilldownSearch}
+          ) : !detailQuery.data ? (
+            <div role="status" className="report-placeholder">
+              Loading transactions…
+            </div>
+          ) : (
+            <div className="analytics-drilldown">
+              <div className="analytics-drilldown__header">
+                <div>
+                  <p>
+                    {loadedDrilldownTransactions.length} of {visibleDrilldownTransactions.length}{' '}
+                    matching transaction{visibleDrilldownTransactions.length === 1 ? '' : 's'}
+                  </p>
+                  <div className="drilldown-total">
+                    <span>Filtered total</span>
+                    <strong className={`amount ${getAmountClass(drilldownFilteredTotal)}`}>
+                      {formatCurrency(drilldownFilteredTotal, true)}
+                    </strong>
+                  </div>
+                  {(drilldown.aliases?.length ?? 0) > 1 && (
+                    <div className="drilldown-aliases">
+                      {(drilldown.aliases ?? []).slice(0, 6).map((alias) => (
+                        <span key={alias}>{alias}</span>
+                      ))}
+                      {(drilldown.aliases?.length ?? 0) > 6 && (
+                        <span>+{(drilldown.aliases?.length ?? 0) - 6} more</span>
+                      )}
+                    </div>
+                  )}
+                </div>
+                <div className="bulk-category-action drilldown-actions">
+                  <div>
+                    <label htmlFor="bulkCategory">Bulk category edit</label>
+                    <p>
+                      Applies to all {visibleDrilldownTransactions.length} matching transactions,
+                      including any below.
+                    </p>
+                  </div>
+                  <GroupedCategorySelect
+                    id="bulkCategory"
+                    className="input input--sm"
+                    value={drilldownCategorySelectValue}
+                    disabled={visibleDrilldownTransactions.length === 0}
+                    categories={categories.filter((category) => !isUncategorized(category))}
+                    leadingOptions={[
+                      ...(drilldownCategoryValue === '__mixed__'
+                        ? [{ value: '__mixed__', label: 'Mixed categories' }]
+                        : []),
+                      { value: '', label: 'Uncategorized' },
+                    ]}
+                    trailingOptions={[{ value: '__add_custom__', label: '+ Add custom category' }]}
+                    onChange={(value) => {
+                      if (value === '__add_custom__') {
+                        setIsCreatingDrilldownCategory(true);
+                        return;
+                      }
+                      resetDrilldownCategoryCreate();
+                      setPendingDrilldownCategoryValue(value);
+                    }}
+                  />
+                  <button
+                    className="btn btn--secondary btn--sm bulk-category-action__apply"
+                    type="button"
+                    disabled={
+                      visibleDrilldownTransactions.length === 0 ||
+                      drilldownCategorySelectValue === '__mixed__' ||
+                      drilldownCategorySelectValue === drilldownCategoryValue
+                    }
+                    onClick={() => handleApplyDrilldownCategory()}
+                  >
+                    Apply to {visibleDrilldownTransactions.length}
+                  </button>
+                  {isCreatingDrilldownCategory && (
+                    <form className="inline-create" onSubmit={handleCreateDrilldownCategory}>
+                      <input
+                        className="input input--sm inline-create__input"
+                        value={newDrilldownCategoryName}
+                        onChange={(event) => setNewDrilldownCategoryName(event.target.value)}
+                        placeholder="New category name"
+                        autoFocus
+                      />
+                      <div className="inline-create__actions">
+                        <button
+                          className="btn btn--primary btn--sm"
+                          type="submit"
+                          disabled={!newDrilldownCategoryName.trim()}
+                        >
+                          Add
+                        </button>
+                        <button
+                          className="btn btn--ghost btn--sm"
+                          type="button"
+                          onClick={resetDrilldownCategoryCreate}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </div>
+              </div>
+              <div className="drilldown-toolbar">
+                <label className="drilldown-search">
+                  <Search size={14} />
+                  <input
+                    className="input input--sm"
+                    value={drilldownSearch}
+                    onChange={(event) => {
+                      setDrilldownSearch(event.target.value);
+                      setPendingDrilldownCategoryValue(null);
+                      resetDrilldownCategoryCreate();
+                      setDrilldownVisibleCount(DRILLDOWN_PAGE_SIZE);
+                    }}
+                    aria-label="Search matching transactions"
+                    placeholder="Search matching transactions"
+                  />
+                </label>
+                <select
+                  className="input input--sm drilldown-sort"
+                  aria-label="Sort matching transactions"
+                  value={drilldownSort}
                   onChange={(event) => {
-                    setDrilldownSearch(event.target.value);
-                    setPendingDrilldownCategoryValue(null);
-                    resetDrilldownCategoryCreate();
+                    const value = event.target.value;
+                    if (
+                      value === 'date_desc' ||
+                      value === 'date_asc' ||
+                      value === 'amount_desc' ||
+                      value === 'amount_asc'
+                    ) {
+                      setDrilldownSort(value);
+                    }
                     setDrilldownVisibleCount(DRILLDOWN_PAGE_SIZE);
                   }}
-                  aria-label="Search matching transactions"
-                  placeholder="Search matching transactions"
-                />
-              </label>
-              <select
-                className="input input--sm drilldown-sort"
-                aria-label="Sort matching transactions"
-                value={drilldownSort}
-                onChange={(event) => {
-                  const value = event.target.value;
-                  if (
-                    value === 'date_desc' ||
-                    value === 'date_asc' ||
-                    value === 'amount_desc' ||
-                    value === 'amount_asc'
-                  ) {
-                    setDrilldownSort(value);
-                  }
-                  setDrilldownVisibleCount(DRILLDOWN_PAGE_SIZE);
-                }}
+                >
+                  <option value="date_desc">Newest first</option>
+                  <option value="date_asc">Oldest first</option>
+                  <option value="amount_desc">Highest cost first</option>
+                  <option value="amount_asc">Lowest cost first</option>
+                </select>
+              </div>
+              <div
+                key={JSON.stringify([drilldownSearch, drilldownSort])}
+                className="drilldown-list drilldown-list--scrollable"
+                onScroll={handleDrilldownScroll}
               >
-                <option value="date_desc">Newest first</option>
-                <option value="date_asc">Oldest first</option>
-                <option value="amount_desc">Highest cost first</option>
-                <option value="amount_asc">Lowest cost first</option>
-              </select>
+                {loadedDrilldownTransactions.map((transaction) => (
+                  <div key={transaction.id} className="drilldown-row">
+                    <span>{formatDate(transaction.date, 'medium')}</span>
+                    <button
+                      type="button"
+                      className="transaction-source-button truncate"
+                      onClick={() => setInspectedId(transaction.ledgerTransactionId)}
+                    >
+                      {transaction.label}
+                    </button>
+                    <span>
+                      {transaction.categoryId
+                        ? categoryMap[String(transaction.categoryId)]?.name || 'Uncategorized'
+                        : 'Uncategorized'}
+                    </span>
+                    <span className={`amount ${getAmountClass(transaction.amount)}`}>
+                      {formatCurrency(transaction.amount, true)}
+                    </span>
+                  </div>
+                ))}
+                {hasMoreDrilldownTransactions && (
+                  <div className="drilldown-footer">Scroll to load more transactions.</div>
+                )}
+                {visibleDrilldownTransactions.length === 0 && (
+                  <div className="drilldown-footer">No matching transactions for this filter.</div>
+                )}
+              </div>
             </div>
-            <div
-              key={JSON.stringify([drilldownSearch, drilldownSort])}
-              className="drilldown-list drilldown-list--scrollable"
-              onScroll={handleDrilldownScroll}
-            >
-              {loadedDrilldownTransactions.map((transaction) => (
-                <div key={transaction.id} className="drilldown-row">
-                  <span>{formatDate(transaction.date, 'medium')}</span>
-                  <button
-                    type="button"
-                    className="transaction-source-button truncate"
-                    onClick={() => setInspectedId(transaction.ledgerTransactionId)}
-                  >
-                    {transaction.label}
-                  </button>
-                  <span>
-                    {transaction.categoryId
-                      ? categoryMap[String(transaction.categoryId)]?.name || 'Uncategorized'
-                      : 'Uncategorized'}
-                  </span>
-                  <span className={`amount ${getAmountClass(transaction.amount)}`}>
-                    {formatCurrency(transaction.amount, true)}
-                  </span>
-                </div>
-              ))}
-              {hasMoreDrilldownTransactions && (
-                <div className="drilldown-footer">Scroll to load more transactions.</div>
-              )}
-              {visibleDrilldownTransactions.length === 0 && (
-                <div className="drilldown-footer">No matching transactions for this filter.</div>
-              )}
-            </div>
-          </div>
+          )}
         </Modal>
       )}
 

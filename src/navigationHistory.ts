@@ -1,3 +1,7 @@
+// Replaying a long session at launch can exhaust the webview's history-write
+// budget and cause the user's first navigation to fail. Keep a window around
+// the saved page with room for new clicks and replaces after launch.
+const MAX_REPLAY_ENTRIES = 40;
 const STORAGE_KEY = 'easymoney:navigation-history:v1';
 const SESSION = '__easyMoneyHistorySession';
 const ENTRY = '__easyMoneyHistoryEntry';
@@ -107,7 +111,16 @@ export async function restoreNavigation(target: Window): Promise<void> {
     // A browser reload already has the stack. Do not append a second copy.
     snapshot = { ...saved, index: existingIndex };
   } else if (saved && currentUrl() === '/' && history.length <= 1) {
-    snapshot = { ...saved, session: newKey() };
+    const start = Math.max(
+      0,
+      Math.min(saved.index - MAX_REPLAY_ENTRIES / 2, saved.entries.length - MAX_REPLAY_ENTRIES),
+    );
+    snapshot = {
+      ...saved,
+      session: newKey(),
+      entries: saved.entries.slice(start, start + MAX_REPLAY_ENTRIES),
+      index: saved.index - start,
+    };
     const restoredState = (index: number) => ({
       idx: index,
       key: snapshot.entries[index].key,
