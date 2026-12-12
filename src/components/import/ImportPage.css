@@ -1,13 +1,14 @@
-.import-page {
-  animation: fadeIn 0.3s ease;
+.page.import-page {
+  margin-inline: auto;
   display: flex;
   flex-direction: column;
   gap: var(--space-6);
-  max-width: none;
+  max-width: 1540px;
   min-height: calc(100vh - 120px);
 }
 
-.import-page__header {
+.page__header.import-page__header {
+  margin-bottom: 0;
   align-items: flex-start;
 }
 
@@ -254,7 +255,8 @@
   gap: 0.5rem;
 }
 
-.data-freshness__header-actions {
+.data-freshness__header-actions,
+.data-freshness__sync-actions {
   flex-wrap: wrap;
 }
 
@@ -1721,5 +1723,117 @@
 
   .batch-import__meta {
     grid-template-columns: 1fr;
+  }
+}
+
+.account-updates,
+.import-history {
+  padding: 20px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-lg);
+}
+.data-freshness__header {
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.data-freshness__header h2,
+.import-history__header h3 {
+  font-size: var(--text-lg);
+  letter-spacing: -0.02em;
+}
+.data-freshness__header p,
+.import-history__empty,
+.import-history__toolbar {
+  font-size: var(--text-sm);
+}
+.connection-group {
+  padding-block: 10px;
+}
+.connection-group > button {
+  min-width: 80px;
+}
+.connection-account__identity strong {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.connection-account__reason {
+  color: var(--text-muted);
+}
+.connection-group--file .connection-account {
+  grid-column: 1/-1;
+}
+.file-accounts-heading {
+  margin-top: 18px;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+}
+.file-accounts-heading h3 {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+.data-freshness__footer {
+  margin-block: 14px;
+}
+.data-freshness__sync-actions {
+  margin-left: auto;
+}
+.bank-sign-in {
+  padding-top: 14px;
+}
+.import-history__search:focus-within {
+  outline: 2px solid var(--color-accent);
+}
+.import-history__header {
+  flex-wrap: wrap;
+}
+.import-page .btn--text {
+  background: transparent;
+  color: var(--color-accent);
+}
+.import-page .btn--text:hover {
+  background: var(--bg-subtle);
+}
+@media (max-width: 768px) {
+  .data-freshness__sync-actions,
+  .data-freshness__sync-menu,
+  .data-freshness__sync-menu summary {
+    width: 100%;
+  }
+  .data-freshness__sync-menu-panel {
+    width: 100%;
+  }
+  .data-freshness__sync-chevron {
+    margin-left: auto;
+  }
+  .account-updates,
+  .import-history {
+    padding: 14px;
+  }
+  .data-freshness__header {
+    align-items: stretch;
+  }
+  .connection-account__identity {
+    gap: 4px;
+  }
+  .connection-account__metadata {
+    width: 100%;
+  }
+  .connection-account__metadata:not(:empty)::before {
+    content: none;
+  }
+  .bank-sign-in__action {
+    margin-left: 0;
+  }
+  .recent-import > summary {
+    grid-template-columns: minmax(0, 1fr) 16px;
+    gap: 6px;
+    overflow-wrap: anywhere;
+  }
+  .recent-import > summary > svg {
+    grid-area: 1/2;
   }
 }

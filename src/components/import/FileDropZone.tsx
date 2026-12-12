@@ -1,15 +1,17 @@
 import { useCallback, useState } from 'react';
-import type { ChangeEvent, DragEvent } from 'react';
+import type { ChangeEvent, DragEvent, Ref } from 'react';
 import { UploadCloud } from 'lucide-react';
 import './FileDropZone.css';
 
 interface FileDropZoneProps {
+  inputRef?: Ref<HTMLInputElement>;
   onFileSelected?: (file: File) => void;
   onFilesSelected?: (files: File[]) => void;
   isParsing?: boolean;
 }
 
 export default function FileDropZone({
+  inputRef,
   onFileSelected,
   onFilesSelected,
   isParsing,
@@ -21,7 +23,7 @@ export default function FileDropZone({
     (files: File[]) => {
       const supportedFiles = Array.from(files).filter(isSupportedFile);
       if (supportedFiles.length === 0) {
-        alert('Please upload CSV, PDF, or HTML import files.');
+        alert('Choose a CSV, TXT, PDF or HTML file.');
         return;
       }
       if (supportedFiles.length !== files.length) {
@@ -92,10 +94,11 @@ export default function FileDropZone({
     >
       <input
         type="file"
+        ref={inputRef}
         id="fileInput"
         accept=".csv,.txt,.pdf,.html,.htm,text/csv,text/html,application/pdf"
         multiple
-        className="file-input-hidden"
+        className="sr-only"
         onChange={handleFileChange}
         disabled={isParsing}
       />

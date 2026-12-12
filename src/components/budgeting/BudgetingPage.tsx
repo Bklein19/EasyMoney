@@ -14,8 +14,8 @@ import {
 } from 'date-fns';
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
 import {
-  ArrowDown,
-  ArrowUp,
+  ChevronLeft,
+  ChevronRight,
   Calendar,
   CheckCircle2,
   CircleAlert,
@@ -202,8 +202,8 @@ function BudgetingEditor({
         key: `year:${year}`,
         label: year,
         scale: 12,
-        startDate: startOfYear(yearDate).toISOString(),
-        endDate: endOfYear(yearDate).toISOString(),
+        startDate: toDateInput(startOfYear(yearDate)),
+        endDate: toDateInput(endOfYear(yearDate)),
       };
     }
 
@@ -215,8 +215,8 @@ function BudgetingEditor({
         key: `custom:${customStartDate}:${customEndDate}`,
         label: `${format(start, 'MMM d, yyyy')} - ${format(parseISO(customEndDate), 'MMM d, yyyy')}`,
         scale: dayCount / AVERAGE_DAYS_PER_MONTH,
-        startDate: start.toISOString(),
-        endDate: end.toISOString(),
+        startDate: toDateInput(start),
+        endDate: toDateInput(end),
       };
     }
 
@@ -225,8 +225,8 @@ function BudgetingEditor({
       key: `month:${month}`,
       label: format(monthDate, 'MMMM yyyy'),
       scale: 1,
-      startDate: startOfMonth(monthDate).toISOString(),
-      endDate: endOfMonth(monthDate).toISOString(),
+      startDate: toDateInput(startOfMonth(monthDate)),
+      endDate: toDateInput(endOfMonth(monthDate)),
     };
   }, [customEndDate, customStartDate, month, periodMode, year]);
 
@@ -470,22 +470,20 @@ function BudgetingEditor({
   return (
     <>
       <div className="page budgeting-page stagger-in">
-        {planSave.error ? (
-          <p role="alert">
-            Budget changes have not been saved. {planSave.error}{' '}
-            <button onClick={planSave.retry}>Retry save</button> Copy your changes before reloading.
-          </p>
-        ) : (
-          <p role="status">
-            {planSave.pending ? 'Saving budget plans…' : 'Budget plans saved on this computer.'}
-          </p>
-        )}
         <div className="page__header budgeting-page__header">
           <div>
             <h1 className="page__title">Budgeting</h1>
-            <p className="page__subtitle">
-              Save monthly budget templates and compare them across any period.
-            </p>
+            {planSave.error ? (
+              <p role="alert">
+                Budget changes have not been saved. {planSave.error}{' '}
+                <button onClick={planSave.retry}>Retry save</button> Copy your changes before
+                reloading.
+              </p>
+            ) : (
+              <p className="page__subtitle" role="status">
+                {planSave.pending ? 'Saving budget plans…' : 'Budget plans saved on this computer.'}
+              </p>
+            )}
           </div>
 
           <div className="budgeting-period-controls">
@@ -548,7 +546,7 @@ function BudgetingEditor({
                   onClick={() => shiftMonth(-1)}
                   aria-label="Previous month"
                 >
-                  <ArrowDown size={16} />
+                  <ChevronLeft size={16} />
                 </button>
                 <label className="budgeting-month">
                   <Calendar size={15} />
@@ -568,7 +566,7 @@ function BudgetingEditor({
                   onClick={() => shiftMonth(1)}
                   aria-label="Next month"
                 >
-                  <ArrowUp size={16} />
+                  <ChevronRight size={16} />
                 </button>
               </div>
             )}
@@ -581,7 +579,7 @@ function BudgetingEditor({
                   onClick={() => shiftYear(-1)}
                   aria-label="Previous year"
                 >
-                  <ArrowDown size={16} />
+                  <ChevronLeft size={16} />
                 </button>
                 <label className="budgeting-month">
                   <Calendar size={15} />
@@ -603,7 +601,7 @@ function BudgetingEditor({
                   onClick={() => shiftYear(1)}
                   aria-label="Next year"
                 >
-                  <ArrowUp size={16} />
+                  <ChevronRight size={16} />
                 </button>
               </div>
             )}

@@ -18,8 +18,10 @@
   pointer-events: none;
 }
 
-.file-input-hidden {
-  display: none;
+.file-drop-zone:focus-within {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 3px;
+  border-radius: var(--radius-md);
 }
 
 .drop-zone-content {
@@ -29,11 +31,12 @@
   gap: 0.5rem;
   min-height: 46px;
   padding: 0 var(--space-5);
-  border: 1px dashed var(--glass-border);
+  width: 100%;
+  border: 1px dashed var(--color-accent);
   border-radius: var(--radius-md);
   background: var(--bg-elevated);
-  color: var(--text-primary);
-  font-size: var(--text-base);
+  color: var(--color-accent);
+  font-size: var(--text-sm);
   font-weight: 700;
   cursor: pointer;
   transition:

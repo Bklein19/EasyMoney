@@ -118,6 +118,7 @@ export default function ImportPage() {
   const { processImport, isParsing, error } = useCSVImport();
   const { importProfiles } = useImportProfiles();
   const typedImportProfiles = importProfiles as ImportProfileSummary[];
+  const fileInput = useRef<HTMLInputElement>(null);
   const batchCancelRef = useRef(false);
 
   const [stage, setStage] = useState<ImportStage>('upload');
@@ -556,13 +557,12 @@ export default function ImportPage() {
     <div className="page import-page">
       <header className="page__header import-page__header">
         <div>
-          <h1 className="page__title">Import Data</h1>
-          <p className="page__subtitle">
-            Keep your accounts up to date and review what’s been imported.
-          </p>
+          <h1 className="page__title">Import</h1>
+          <p className="page__subtitle">Update a connection or add CSV, TXT, PDF or HTML files.</p>
         </div>
         {stage === 'upload' && (
           <FileDropZone
+            inputRef={fileInput}
             onFileSelected={handleFileSelected}
             onFilesSelected={handleFilesSelected}
             isParsing={isParsing}
@@ -579,7 +579,10 @@ export default function ImportPage() {
       {stage === 'upload' && (
         <div className="upload-container">
           <ParserRefreshStatus />
-          <DataFreshnessPanel onImportComplete={refreshAfterCatchUpImport} />
+          <DataFreshnessPanel
+            onBrowse={isParsing ? undefined : () => fileInput.current?.click()}
+            onImportComplete={refreshAfterCatchUpImport}
+          />
           <ImportHistory
             imports={importHistory}
             error={historyError}
@@ -888,52 +891,59 @@ function ImportHistory({
     <section className="import-history" aria-busy={loading}>
       <div className="import-history__header">
         <h3>Import history</h3>
-        <button className="btn btn--text btn--sm" onClick={() => setBrowseAll(!browseAll)}>
-          {browseAll ? 'Recent imports' : 'Browse by account'}
-        </button>
-      </div>
-
-      <div className="import-history__toolbar">
-        <label className="import-history__search">
-          <Search size={16} />
-          <input
-            type="search"
-            value={searchTerm}
-            onChange={(event) => setSearchTerm(event.target.value)}
-            placeholder="Search imports"
-            aria-label="Search imports"
-          />
-        </label>
-        {browseAll && (
-          <details>
-            <summary>Manage imports</summary>
-            <div className="import-history__bulk-actions">
-              <button
-                type="button"
-                className="btn btn-secondary import-history__bulk-btn"
-                onClick={() => onBulkUnimport(committedImports)}
-                disabled={bulkAction !== null || committedImports.length === 0}
-              >
-                <Trash2 size={16} />
-                {bulkAction === 'unimport'
-                  ? 'Unimporting...'
-                  : `Unimport All${committedImports.length ? ` (${committedImports.length})` : ''}`}
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary import-history__bulk-btn"
-                onClick={() => onBulkReimport(reimportableImports)}
-                disabled={bulkAction !== null || reimportableImports.length === 0}
-              >
-                <RotateCcw size={16} />
-                {bulkAction === 'reimport'
-                  ? 'Reimporting...'
-                  : `Reimport All${reimportableImports.length ? ` (${reimportableImports.length})` : ''}`}
-              </button>
-            </div>
-          </details>
+        {imports.length > 0 && (
+          <button className="btn btn--secondary btn--sm" onClick={() => setBrowseAll(!browseAll)}>
+            {browseAll ? 'Recent imports' : 'Browse by account'}
+          </button>
         )}
       </div>
+
+      {imports.length > 0 && (
+        <div className="import-history__toolbar">
+          <label className="import-history__search">
+            <Search size={16} />
+            <input
+              type="search"
+              value={searchTerm}
+              onChange={(event) => {
+                setSearchTerm(event.target.value);
+                setRecentLimit(10);
+              }}
+              placeholder="Search imports"
+              aria-label="Search imports"
+            />
+          </label>
+          {browseAll && (
+            <details>
+              <summary>Manage imports</summary>
+              <div className="import-history__bulk-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary import-history__bulk-btn"
+                  onClick={() => onBulkUnimport(committedImports)}
+                  disabled={bulkAction !== null || committedImports.length === 0}
+                >
+                  <Trash2 size={16} />
+                  {bulkAction === 'unimport'
+                    ? 'Unimporting...'
+                    : `Unimport All${committedImports.length ? ` (${committedImports.length})` : ''}`}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary import-history__bulk-btn"
+                  onClick={() => onBulkReimport(reimportableImports)}
+                  disabled={bulkAction !== null || reimportableImports.length === 0}
+                >
+                  <RotateCcw size={16} />
+                  {bulkAction === 'reimport'
+                    ? 'Reimporting...'
+                    : `Reimport All${reimportableImports.length ? ` (${reimportableImports.length})` : ''}`}
+                </button>
+              </div>
+            </details>
+          )}
+        </div>
+      )}
 
       {error && <div className="import-history__error">{error}</div>}
 
@@ -943,9 +953,16 @@ function ImportHistory({
           Loading import history...
         </div>
       ) : imports.length === 0 ? (
-        <div className="import-history__empty">No imports yet.</div>
+        <div className="import-history__empty">
+          Imported files will appear here with their dates, accounts and status.
+        </div>
       ) : filteredImports.length === 0 ? (
-        <div className="import-history__empty">No imports match "{searchTerm}".</div>
+        <div className="import-history__empty">
+          No imports match “{searchTerm}”.{' '}
+          <button className="btn btn--ghost btn--sm" onClick={() => setSearchTerm('')}>
+            Clear search
+          </button>
+        </div>
       ) : !browseAll ? (
         <div className="recent-imports">
           {filteredImports.slice(0, recentLimit).map((item) => (
@@ -964,8 +981,9 @@ function ImportHistory({
                       ...new Set(
                         item.accounts.map((account) => account.accountHolder).filter(Boolean),
                       ),
-                    ].join(', ')}{' '}
-                    ·{' '}
+                    ].map((owner) => (
+                      <span key={owner}>{owner} · </span>
+                    ))}
                     {item.sourceKind === 'statements'
                       ? 'Statement'
                       : item.sourceKind === 'activity'

@@ -945,6 +945,7 @@ function SyncReviewPanel({
   );
 }
 interface DataFreshnessPanelProps {
+  onBrowse?: () => void;
   onImportComplete?: () => Promise<void> | void;
 }
 
@@ -1058,7 +1059,10 @@ function SyncConnectionRun({
   );
 }
 
-export default function DataFreshnessPanel({ onImportComplete }: DataFreshnessPanelProps) {
+export default function DataFreshnessPanel({
+  onImportComplete,
+  onBrowse,
+}: DataFreshnessPanelProps) {
   const [searchParams, setSearchParams] = useSearchParams();
   const focusedAccountId = Number(searchParams.get('accountId')) || null;
   const [showAll, setShowAll] = useState(false);
@@ -1099,6 +1103,26 @@ export default function DataFreshnessPanel({ onImportComplete }: DataFreshnessPa
   const dueTargets = targets.filter((target) =>
     target.accountIds?.some((id) => dueAccounts.some((account) => account.accountId === id)),
   );
+  const readyTargets = dueTargets.filter((target) => !targetBusy(target));
+  const hasConnection = (account: FreshnessAccount) =>
+    targets.some((target) => target.accountIds?.includes(account.accountId));
+  const fileAccounts = visibleAccounts.filter((account) => !hasConnection(account));
+  const manualCount = dueAccounts.filter((account) => !hasConnection(account)).length;
+  const connectionsKnown = targetsQuery.isSuccess;
+  function updateSummary() {
+    if (freshnessQuery.isError) return 'Account information unavailable.';
+    if (!report || targetsQuery.isPending) return 'Checking your accounts…';
+    if (!accounts.length)
+      return focusedAccountId
+        ? 'Account unavailable.'
+        : 'Add a statement to start tracking an account.';
+    if (!dueAccounts.length) return 'No scheduled updates due.';
+    if (!connectionsKnown) return 'Connection information unavailable.';
+    const linked = dueAccounts.length - manualCount;
+    return [linked && linked + ' linked', manualCount && manualCount + ' by file']
+      .filter(Boolean)
+      .join(' · ');
+  }
   const startTargets = async (selected: SyncTarget[], kind: 'current' | 'backfill') => {
     setStarting(true);
     setActionError('');
@@ -1181,138 +1205,157 @@ export default function DataFreshnessPanel({ onImportComplete }: DataFreshnessPa
           )}
         </section>
       )}
-      <div className="data-freshness__header">
-        <div>
-          <h2>{dueAccounts.length ? 'Needs updating' : 'Account updates'}</h2>
-          <p>
-            {report
-              ? dueAccounts.length
-                ? `${dueAccounts.length} account${dueAccounts.length === 1 ? '' : 's'} need${dueAccounts.length === 1 ? 's' : ''} newer activity or balances.`
-                : 'No scheduled updates due.'
-              : 'Checking your accounts…'}
+      <section className="account-updates glass-card">
+        <div className="data-freshness__header">
+          <div>
+            <h2>
+              {dueAccounts.length
+                ? dueAccounts.length.toLocaleString() +
+                  ' account' +
+                  (dueAccounts.length === 1 ? ' needs' : 's need') +
+                  ' updates'
+                : 'Account updates'}
+            </h2>
+            <p>{updateSummary()}</p>
+          </div>
+          {readyTargets.length > 0 && (
+            <button
+              className="btn btn--primary"
+              disabled={starting}
+              onClick={() => void startTargets(readyTargets, 'current')}
+            >
+              <RefreshCw size={15} />
+              Update {readyTargets.length} connection{readyTargets.length === 1 ? '' : 's'}
+            </button>
+          )}
+        </div>
+        {(actionError || freshnessQuery.error || jobsQuery.error || targetsQuery.error) && (
+          <p role="alert">
+            {actionError ||
+              freshnessQuery.error?.message ||
+              jobsQuery.error?.message ||
+              targetsQuery.error?.message}
           </p>
-        </div>
-        <button
-          className="btn btn-primary"
-          disabled={starting || !dueTargets.some((target) => !targetBusy(target))}
-          onClick={() => void startTargets(dueTargets, 'current')}
-        >
-          <RefreshCw size={15} />
-          Update due accounts
-        </button>
-      </div>
-      {(actionError || freshnessQuery.error || jobsQuery.error || targetsQuery.error) && (
-        <p role="alert">
-          {actionError ||
-            freshnessQuery.error?.message ||
-            jobsQuery.error?.message ||
-            targetsQuery.error?.message}
-        </p>
-      )}
-      {focusedAccountId && (
-        <button className="btn btn--text" onClick={() => setSearchParams({})}>
-          Clear account filter
-        </button>
-      )}
-      <div className="connection-list">
-        {targets
-          .filter((target) =>
-            target.accountIds?.some((id) =>
-              visibleAccounts.some((account) => account.accountId === id),
-            ),
-          )
-          .map((target) => {
-            const job = pendingJobForTarget(target);
-            return (
-              <div className="connection-group" key={target.id}>
-                <div className="connection-group__accounts">
-                  {visibleAccounts
-                    .filter((account) => target.accountIds?.includes(account.accountId))
-                    .map((account) => (
-                      <div className="connection-account" key={account.accountId}>
-                        <span className="connection-account__identity">
-                          <strong>{account.accountName}</strong>
-                          <span className="connection-account__metadata">
-                            {[
-                              account.institution,
-                              accountMetadata.find((item) => item.id === account.accountId)
-                                ?.accountHolder,
-                            ]
-                              .filter(Boolean)
-                              .join(' · ')}
+        )}
+        {focusedAccountId && (
+          <button className="btn btn--text" onClick={() => setSearchParams({})}>
+            Clear account filter
+          </button>
+        )}
+        <div className="connection-list">
+          {targets
+            .filter((target) =>
+              target.accountIds?.some((id) =>
+                visibleAccounts.some((account) => account.accountId === id),
+              ),
+            )
+            .map((target) => {
+              const job = pendingJobForTarget(target);
+              return (
+                <div className="connection-group" key={target.id}>
+                  <div className="connection-group__accounts">
+                    {visibleAccounts
+                      .filter((account) => target.accountIds?.includes(account.accountId))
+                      .map((account) => (
+                        <div className="connection-account" key={account.accountId}>
+                          <span className="connection-account__identity">
+                            <strong>{account.accountName}</strong>
+                            <span className="connection-account__metadata">
+                              {[
+                                account.institution,
+                                accountMetadata.find((item) => item.id === account.accountId)
+                                  ?.accountHolder,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </span>
                           </span>
-                        </span>
-                        <span
-                          className={needsAttention(account) ? 'connection-account__reason' : ''}
-                        >
-                          {reason(account)}
-                        </span>
-                      </div>
-                    ))}
+                          <span
+                            className={needsAttention(account) ? 'connection-account__reason' : ''}
+                          >
+                            {reason(account)}
+                          </span>
+                        </div>
+                      ))}
+                  </div>
+                  {job ? (
+                    <span className="connection-group__status">
+                      {job.status === 'awaiting-confirmation'
+                        ? 'Awaiting review'
+                        : 'Update in progress'}
+                    </span>
+                  ) : (
+                    <button
+                      className="btn btn--secondary btn--sm"
+                      aria-label={`Update ${target.label}`}
+                      disabled={starting}
+                      onClick={() => void startTargets([target], 'current')}
+                    >
+                      Update
+                    </button>
+                  )}
                 </div>
-                {job ? (
-                  <span className="connection-group__status">
-                    {job.status === 'awaiting-confirmation'
-                      ? 'Awaiting review'
-                      : 'Update in progress'}
-                  </span>
-                ) : (
-                  <button
-                    className="btn btn-secondary btn--sm"
-                    aria-label={`Update ${target.label}`}
-                    disabled={starting}
-                    onClick={() => void startTargets([target], 'current')}
-                  >
-                    Update
-                  </button>
-                )}
-              </div>
-            );
-          })}
-        {visibleAccounts
-          .filter(
-            (account) => !targets.some((target) => target.accountIds?.includes(account.accountId)),
-          )
-          .map((account) => (
-            <div className="connection-account" key={account.accountId}>
-              <span className="connection-account__identity">
-                <strong>{account.accountName}</strong>
-                <span className="connection-account__metadata">
-                  {[
-                    account.institution,
-                    accountMetadata.find((item) => item.id === account.accountId)?.accountHolder,
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')}
-                </span>
-              </span>
-              <span>
-                {reason(account)}
-                {needsAttention(account) && <small>Upload a statement or activity export</small>}
-              </span>
+              );
+            })}
+          {connectionsKnown && fileAccounts.length > 0 && (
+            <div className="file-accounts-heading">
+              <h3>File imports</h3>
+              <button
+                type="button"
+                className="btn btn--secondary btn--sm"
+                onClick={onBrowse}
+                disabled={!onBrowse}
+              >
+                Choose files
+              </button>
             </div>
-          ))}
-      </div>
-      <div className="data-freshness__footer">
-        <button className="btn btn--text btn--sm" onClick={() => setShowAll(!showAll)}>
-          {showAll ? 'Show only accounts needing updates' : `Show all ${accounts.length} accounts`}
-        </button>
-        <div className="data-freshness__sync-actions">
-          <SyncActionMenu
-            icon="refresh"
-            label="Update a connection"
-            targets={targets.filter((target) => !targetBusy(target))}
-            onSelect={(target) => void startTargets([target], 'current')}
-          />
-          <SyncActionMenu
-            icon="history"
-            label="Import older data"
-            targets={targets.filter((target) => !targetBusy(target))}
-            onSelect={(target) => void startTargets([target], 'backfill')}
-          />
+          )}
+          {!targetsQuery.isPending &&
+            fileAccounts.map((account) => (
+              <div className="connection-group connection-group--file" key={account.accountId}>
+                <div className="connection-account">
+                  <span className="connection-account__identity">
+                    <strong>{account.accountName}</strong>
+                    <span className="connection-account__metadata">
+                      {[
+                        account.institution,
+                        accountMetadata.find((item) => item.id === account.accountId)
+                          ?.accountHolder,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
+                  </span>
+                  <span className="connection-account__reason">{reason(account)}</span>
+                </div>
+              </div>
+            ))}
         </div>
-      </div>
-      <BankSignInSettings />
+        <div className="data-freshness__footer">
+          {!focusedAccountId && accounts.length > dueAccounts.length && (
+            <button className="btn btn--ghost btn--sm" onClick={() => setShowAll(!showAll)}>
+              {showAll
+                ? 'Show only accounts needing updates'
+                : `Show all ${accounts.length} accounts`}
+            </button>
+          )}
+          <div className="data-freshness__sync-actions">
+            <SyncActionMenu
+              icon="refresh"
+              label="Update a connection"
+              targets={targets.filter((target) => !targetBusy(target))}
+              onSelect={(target) => void startTargets([target], 'current')}
+            />
+            <SyncActionMenu
+              icon="history"
+              label="Import older data"
+              targets={targets.filter((target) => !targetBusy(target))}
+              onSelect={(target) => void startTargets([target], 'backfill')}
+            />
+          </div>
+        </div>
+        <BankSignInSettings />
+      </section>
     </section>
   );
 }
