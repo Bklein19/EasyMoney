@@ -1,5 +1,4 @@
 .page-networth,
-.page-savings-rate,
 .page-retirement {
   display: flex;
   flex-direction: column;
@@ -14,7 +13,6 @@
 .networth-dashboard,
 .networth-dashboard-main,
 .performance-page,
-.page-savings-rate .savings-grid section,
 .retirement-panel {
   display: flex;
   flex-direction: column;
@@ -26,10 +24,6 @@
   display: grid;
   grid-template-columns: repeat(3, minmax(190px, 1fr));
   gap: var(--space-3);
-}
-
-.savings-summary-row {
-  grid-template-columns: repeat(5, minmax(150px, 1fr));
 }
 
 .total-card {
@@ -72,7 +66,6 @@
 }
 
 .page-networth .chart-container,
-.page-savings-rate .chart-container,
 .page-retirement .chart-container {
   min-width: 0;
   min-height: auto;
@@ -85,8 +78,7 @@
 
 .networth-primary-chart,
 .returns-investment-chart,
-.returns-chart,
-.savings-rate-chart {
+.returns-chart {
   height: auto;
 }
 
@@ -264,17 +256,6 @@
   font-size: var(--text-sm);
 }
 
-.savings-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(320px, 0.65fr);
-  gap: var(--space-5);
-  align-items: start;
-}
-
-.savings-source-table {
-  min-width: 520px;
-}
-
 .retirement-summary-row {
   grid-template-columns: repeat(4, minmax(170px, 1fr));
 }
@@ -421,12 +402,10 @@
 }
 
 @media (max-width: 1240px) {
-  .savings-summary-row,
   .retirement-summary-row {
     grid-template-columns: repeat(3, minmax(170px, 1fr));
   }
 
-  .savings-grid,
   .retirement-grid {
     grid-template-columns: 1fr;
   }
@@ -434,7 +413,6 @@
 
 @media (max-width: 860px) {
   .totals-row,
-  .savings-summary-row,
   .retirement-summary-row {
     grid-template-columns: 1fr;
   }

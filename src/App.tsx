@@ -20,7 +20,6 @@ import AnalyticsPage from './components/analytics/AnalyticsPage.jsx';
 import BudgetingPage from './components/budgeting/BudgetingPage.jsx';
 import { NetWorthPage } from './components/investments/NetWorthPage';
 import { RetirementPage } from './components/investments/RetirementPage';
-import { SavingsRatePage } from './components/investments/SavingsRatePage';
 import { trpc, queryClient } from './api/trpc';
 import './App.css';
 import BackupsPage from './components/settings/BackupsPage';
@@ -254,7 +253,7 @@ function AppRoutes({ reportSelectedIds }: AppRoutesProps) {
         path="/performance"
         element={<NetWorthPage view="performance" selectedIds={reportSelectedIds} />}
       />
-      <Route path="/savings-rate" element={<SavingsRatePage selectedIds={reportSelectedIds} />} />
+      <Route path="/savings-rate" element={<Navigate to="/?view=savings-rate" replace />} />
       <Route path="/retirement" element={<RetirementPage selectedIds={reportSelectedIds} />} />
       <Route path="/investments" element={<Navigate to="/net-worth" replace />} />
       <Route path="/import" element={<ImportPage />} />

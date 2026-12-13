@@ -126,7 +126,7 @@ const analyticsInput = z.object({
   accountIds: z.array(z.number().int().positive()).optional(),
   categoryFilterIds: z.array(z.union([z.string(), z.number()])).optional(),
   categoryFilterMode: z.enum(['include', 'exclude']).nullish(),
-  groupMode: z.enum(['Auto', 'Daily', 'Weekly', 'Monthly', 'Yearly']).nullish(),
+  groupMode: z.enum(['Auto', 'Daily', 'Weekly', 'Monthly', 'Quarterly', 'Yearly']).nullish(),
 });
 const categoryInput = z.object({
   name: z.string().min(1),

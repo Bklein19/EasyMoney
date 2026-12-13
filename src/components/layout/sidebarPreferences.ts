@@ -7,7 +7,6 @@ export const SIDEBAR_PATHS = [
   '/backups',
   '/net-worth',
   '/performance',
-  '/savings-rate',
   '/retirement',
   '/import',
   '/debug/palette',

@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { FormEvent, ReactNode, UIEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import {
   ArrowLeft,
   ChartColumn,
@@ -10,6 +10,7 @@ import {
   ChevronRight,
   List,
   Maximize2,
+  Percent,
   Search,
   Tags,
   X,
@@ -30,7 +31,7 @@ import {
   useReviewedCategories,
 } from '../transactions/ReviewedTransactions';
 import TransactionDetails from '../transactions/TransactionDetails';
-import type { SpendingNode } from '../../../server/app/spendingExplorer';
+import { formatRate, SavingsBreakdown, SavingsChart } from './Savings';
 import SpendingTrends from './SpendingTrends';
 import IncomeVsExpense from './IncomeVsExpense';
 import TopMerchants from './TopMerchants';
@@ -39,11 +40,7 @@ import InvestmentTrends from './InvestmentTrends';
 import { sortAnalyticsPeriodsChronologically } from './periodOrder';
 import Modal from '../shared/Modal';
 import GroupedCategorySelect, { isUncategorized } from '../shared/GroupedCategorySelect';
-import type {
-  AnalyticsGroupMode,
-  AnalyticsTransaction,
-  CategoryFilterMode,
-} from '../../../server/app/analytics.ts';
+import type { AnalyticsGroupMode, CategoryFilterMode } from '../../../server/app/analytics.ts';
 import type { CategorySummary } from '../../../server/app/types.ts';
 import type { AnalyticsPeriodRow } from './PeriodClickOverlay';
 
@@ -54,6 +51,7 @@ const CASH_FLOW_GROUPS = {
   DAY: 'Daily',
   WEEK: 'Weekly',
   MONTH: 'Monthly',
+  QUARTER: 'Quarterly',
   YEAR: 'Yearly',
 } as const;
 
@@ -66,36 +64,12 @@ const CATEGORY_FILTER_MODES = {
 type CategoryFilterModeValue = (typeof CATEGORY_FILTER_MODES)[keyof typeof CATEGORY_FILTER_MODES];
 type CategoryFilterIdsByMode = Record<CategoryFilterModeValue, string[]>;
 type DrilldownSort = 'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc';
-type ChartView = 'Cash flow' | 'Spending trend' | 'By period';
-
-interface AnalyticsSummary {
-  transactionCount: number;
-  income: number;
-  expenses: number;
-  internalMovement: number;
-  investments: number;
-  net: number;
-}
-
-interface CashFlowRow extends AnalyticsPeriodRow {
-  key: string;
-  label: string;
-  startDate: string;
-  endDate: string;
-  income: number;
-  expenses: number;
-  net: number;
-  categoryAmounts: Record<string, number>;
-  transactionIds: number[];
-}
-
-interface MerchantAnalyticsRow {
-  normalized: string;
-  name: string;
-  amount: number;
-  count: number;
-  transactionIds: number[];
-}
+const chartViews = [
+  ['Cash flow', ChartColumn, ''],
+  ['Spending trend', ChartLine, 'spending'],
+  ['Savings rate', Percent, 'savings-rate'],
+  ['By period', List, 'period'],
+] as const;
 
 interface InvestmentPeriodRow extends AnalyticsPeriodRow {
   key: string;
@@ -103,18 +77,6 @@ interface InvestmentPeriodRow extends AnalyticsPeriodRow {
   amount: number;
   transactionIds: number[];
   displayLabel?: string;
-}
-
-interface AnalyticsReport {
-  summary: AnalyticsSummary;
-  cashFlow: CashFlowRow[];
-  spendingExplorer: SpendingNode;
-  topMerchants: MerchantAnalyticsRow[];
-  incomeStreams: MerchantAnalyticsRow[];
-  incomeByCategory: Array<{ id: string; name: string; amount: number; transactionIds: number[] }>;
-  investments: InvestmentPeriodRow[];
-  transactions: AnalyticsTransaction[];
-  analysisTransactionIds: number[];
 }
 
 interface DrilldownState {
@@ -178,7 +140,15 @@ export default function AnalyticsPage() {
   );
   const [drilldownVisibleCount, setDrilldownVisibleCount] = useState(DRILLDOWN_PAGE_SIZE);
   const [expanded, setExpanded] = useState(false);
-  const [chartView, setChartView] = useState<ChartView>('Cash flow');
+  const [params, setParams] = useSearchParams();
+  const [showSavings, setShowSavings] = useState(false);
+  const chartView = chartViews.find(([, , key]) => key === params.get('view'))?.[0] ?? 'Cash flow';
+  const setChartView = (key: string) => {
+    const search = new URLSearchParams(params);
+    if (key) search.set('view', key);
+    else search.delete('view');
+    setParams(search, { replace: true });
+  };
   const [trendCategory, setTrendCategory] = useState('');
   const { categories, addCategory } = useCategories();
   const { accounts } = useAccounts();
@@ -205,7 +175,7 @@ export default function AnalyticsPage() {
     ...trpc.analytics.report.queryOptions(analyticsInput),
     enabled: !!drilldown,
   });
-  const analyticsReport = analyticsReportQuery.data as AnalyticsReport | undefined;
+  const analyticsReport = analyticsReportQuery.data;
   const reportTransactions = useMemo(
     () => detailQuery.data?.transactions ?? [],
     [detailQuery.data?.transactions],
@@ -214,13 +184,6 @@ export default function AnalyticsPage() {
     const ids = new Set(detailQuery.data?.analysisTransactionIds ?? []);
     return reportTransactions.filter((transaction) => ids.has(transaction.id));
   }, [detailQuery.data?.analysisTransactionIds, reportTransactions]);
-  const reportSummary = analyticsReport?.summary ?? {
-    income: 0,
-    expenses: 0,
-    internalMovement: 0,
-    investments: 0,
-    net: 0,
-  };
   const incomeByCategory = analyticsReport?.incomeByCategory ?? [];
   // Create a fast map for category lookup
   const categoryMap = useMemo(() => {
@@ -233,9 +196,6 @@ export default function AnalyticsPage() {
 
   const categoryScopedTransactions = reportTransactions;
   const analysisTransactions = reportAnalysisTransactions;
-  const totalIncome = reportSummary.income;
-  const totalExpense = reportSummary.expenses;
-  const filteredInternalMovement = reportSummary.internalMovement;
   const cashFlowRows = useMemo(
     () => sortAnalyticsPeriodsChronologically(analyticsReport?.cashFlow ?? []),
     [analyticsReport?.cashFlow],
@@ -262,7 +222,9 @@ export default function AnalyticsPage() {
   const drilldownTransactions = useMemo(() => {
     if (!drilldown) return [];
     const sourceTransactions =
-      drilldown.type === 'investmentPeriod' ? categoryScopedTransactions : analysisTransactions;
+      drilldown.type === 'investmentPeriod' || drilldown.type === 'period'
+        ? categoryScopedTransactions
+        : analysisTransactions;
 
     return sourceTransactions.filter((t) => drilldown.ids.has(t.id));
   }, [analysisTransactions, categoryScopedTransactions, drilldown]);
@@ -623,6 +585,7 @@ export default function AnalyticsPage() {
           <span>Income</span>
           <span>Spending</span>
           <span>Net flow</span>
+          <span>Savings rate</span>
           <span>Transactions</span>
         </div>
         {cashFlowRows.length > 0 ? (
@@ -630,10 +593,11 @@ export default function AnalyticsPage() {
             <button
               key={row.key}
               className="cash-flow-row"
+              disabled={!row.transactionIds.length}
               onClick={() =>
                 openDrilldown({
                   type: 'period',
-                  title: `${row.label} Cash Flow`,
+                  title: `${row.label} transactions`,
                   ids: new Set(row.transactionIds),
                 })
               }
@@ -644,6 +608,7 @@ export default function AnalyticsPage() {
               <span className={`amount ${getAmountClass(row.net)}`}>
                 {formatCurrency(row.net, true)}
               </span>
+              <span className="amount">{formatRate(row.savings.rate)}</span>
               <span>{row.transactionIds.length}</span>
             </button>
           ))
@@ -653,6 +618,8 @@ export default function AnalyticsPage() {
       </div>
     ) : !cashFlowRows.length ? (
       <p className="empty-state">No income or spending in this selection.</p>
+    ) : chartView === 'Savings rate' ? (
+      <SavingsChart rows={cashFlowRows} onSelectPeriod={handlePeriodSelect} />
     ) : chartView === 'Cash flow' ? (
       <IncomeVsExpense
         showLegend={expanded}
@@ -669,18 +636,12 @@ export default function AnalyticsPage() {
   const controls = (
     <div className="analytics-chart-header">
       <div className="chart-switch" role="group" aria-label="Report view">
-        {(
-          [
-            ['Cash flow', ChartColumn],
-            ['Spending trend', ChartLine],
-            ['By period', List],
-          ] as const
-        ).map(([view, Icon]) => (
+        {chartViews.map(([view, Icon, key]) => (
           <button
             type="button"
             key={view}
             aria-pressed={view === chartView}
-            onClick={() => setChartView(view)}
+            onClick={() => setChartView(key)}
           >
             <Icon size={15} />
             {view}
@@ -747,7 +708,7 @@ export default function AnalyticsPage() {
         failure
       ) : !analyticsReport ? (
         loading
-      ) : !analyticsReport.summary.transactionCount ? (
+      ) : !cashFlowRows.length ? (
         <section className="glass-card report-placeholder">
           <ChartColumn size={36} />
           <h2>{filtered ? 'No matching transactions' : 'See your cash flow'}</h2>
@@ -770,42 +731,69 @@ export default function AnalyticsPage() {
         <>
           <section className="glass-card flow-report" aria-label="Cash flow report">
             <div className="analytics-summary">
-              <div className={reportSummary.net < 0 ? 'flow-net is-negative' : 'flow-net'}>
+              <div
+                className={analyticsReport.summary.net < 0 ? 'flow-net is-negative' : 'flow-net'}
+              >
                 <span>Net cash flow</span>
-                <strong>{formatCurrency(reportSummary.net)}</strong>
+                <strong>{formatCurrency(analyticsReport.summary.net)}</strong>
               </div>
               <div>
                 <span>
                   <i className="income-dot" />
                   Income
                 </span>
-                <strong>{formatCurrency(totalIncome)}</strong>
+                <strong>{formatCurrency(analyticsReport.summary.income)}</strong>
               </div>
               <div>
                 <span>
                   <i className="expense-dot" />
                   Spending
                 </span>
-                <strong>{formatCurrency(totalExpense)}</strong>
+                <strong>{formatCurrency(analyticsReport.summary.expenses)}</strong>
+              </div>
+              <div>
+                <button
+                  type="button"
+                  className="savings-toggle"
+                  aria-expanded={showSavings}
+                  aria-controls="savings-breakdown"
+                  onClick={() => setShowSavings(!showSavings)}
+                >
+                  <span>
+                    Savings rate <ChevronDown size={15} />
+                  </span>
+                  <strong>{formatRate(analyticsReport.summary.savings.rate)}</strong>
+                </button>
               </div>
             </div>
+            {showSavings && (
+              <SavingsBreakdown
+                savings={analyticsReport.summary.savings}
+                categoryFiltered={categoryFilterIds.length > 0}
+              />
+            )}
             {controls}
             <div className="report-chart">{!expanded && chart}</div>
             <div className="flow-caption">
               <span>
-                {chartView === 'By period'
-                  ? 'Choose a row to see its transactions.'
-                  : 'Click a period or drag across the chart to zoom in.'}
+                {chartView === 'Savings rate' && analyticsReport.summary.savings.rate === null
+                  ? 'You can still see amounts in the savings breakdown.'
+                  : chartView === 'By period'
+                    ? 'Choose a row to see its transactions.'
+                    : 'Click a period or drag across the chart to zoom in.'}
               </span>
               <details>
                 <summary>How it’s calculated</summary>
                 <p>
                   Net cash flow is income minus spending, before investments. Transfers between your
                   accounts and card payments are excluded
-                  {filteredInternalMovement > 0
-                    ? ' (' + formatCurrency(filteredInternalMovement) + ')'
+                  {analyticsReport.summary.internalMovement > 0
+                    ? ' (' + formatCurrency(analyticsReport.summary.internalMovement) + ')'
                     : ''}
-                  . See <Link to="/net-worth">Net Worth</Link> for balances.
+                  . Savings rate is cash retained plus net investment contributions, divided by
+                  income. Card purchases count as spending when charged and affect cash when paid.
+                  Select the savings rate above for the breakdown. See{' '}
+                  <Link to="/net-worth">Net Worth</Link> for balances.
                 </p>
               </details>
             </div>

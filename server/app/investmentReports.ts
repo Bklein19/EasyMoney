@@ -41,17 +41,6 @@ export interface InvestmentNetWorthReport {
   income_sources: ReportIncomeSource[];
 }
 
-export interface SavingsRateMonthlyRow {
-  month: string;
-  income_cents: number;
-  market_income_cents: number;
-  income_ex_market_gains_cents: number;
-  investment_change_cents: number;
-  cash_change_cents: number;
-  poof_cents: number;
-  net_retained_cents: number;
-}
-
 export interface SavingsRateAccountMonth {
   account_id: number;
   month: string;
@@ -70,7 +59,6 @@ export interface SavingsRateIncomeSource {
 
 export interface SavingsRateReport {
   accounts: Array<Pick<InvestmentAccountSummary, 'id' | 'name' | 'institution' | 'type'>>;
-  rows: SavingsRateMonthlyRow[];
   account_months: SavingsRateAccountMonth[];
   income_sources: SavingsRateIncomeSource[];
   account_sources: Array<SavingsRateIncomeSource & { account_id: number }>;
@@ -115,20 +103,6 @@ function normalizeDate(value: string | null | undefined, month?: string) {
     return value.slice(0, 10);
   }
   return month ? `${month}-01` : '';
-}
-
-function periodAllocation(input: {
-  income_cents: number;
-  investment_delta_cents: number;
-  cash_delta_cents: number;
-}) {
-  const net_retained_cents = input.investment_delta_cents + input.cash_delta_cents;
-  return {
-    investment_change_cents: input.investment_delta_cents,
-    cash_change_cents: input.cash_delta_cents,
-    net_retained_cents,
-    poof_cents: Math.max(0, input.income_cents - net_retained_cents),
-  };
 }
 
 function isInternalMoneyMove(description: string) {
@@ -568,16 +542,16 @@ export function getInvestmentNetWorthReport(): InvestmentNetWorthReport {
   };
 }
 
+// Retirement still uses the historical income series to seed its projections.
+// All user-facing savings rates are computed from the Analytics selection.
 export function getSavingsRateReport(): SavingsRateReport {
   const netWorth = getInvestmentNetWorthReport();
   const accountById = new Map(netWorth.accounts.map((account) => [account.id, account]));
   const txs = getLedgerTransactions();
 
-  const incomeByMonth = new Map<string, number>();
-  const marketIncomeByMonth = new Map<string, number>();
+  let firstIncomeMonth: string | null = null;
   const sourceByLabel = new Map<string, SavingsRateIncomeSource>();
   const sourceByAccountLabel = new Map<string, SavingsRateIncomeSource & { account_id: number }>();
-  const months = new Set<string>();
   const accountMonths = new Map<string, SavingsRateAccountMonth>();
 
   const accountMonthFor = (accountId: number, month: string) => {
@@ -595,14 +569,12 @@ export function getSavingsRateReport(): SavingsRateReport {
   };
 
   for (const tx of txs) {
-    months.add(tx.month);
     if (!isExternalIncome(tx)) continue;
 
-    incomeByMonth.set(tx.month, (incomeByMonth.get(tx.month) ?? 0) + tx.amount_cents);
+    firstIncomeMonth ??= tx.month;
     const accountMonth = accountMonthFor(tx.account_id, tx.month);
     accountMonth.income_cents += tx.amount_cents;
     if (isMarketIncome(tx.description)) {
-      marketIncomeByMonth.set(tx.month, (marketIncomeByMonth.get(tx.month) ?? 0) + tx.amount_cents);
       accountMonth.market_income_cents += tx.amount_cents;
     }
 
@@ -633,42 +605,15 @@ export function getSavingsRateReport(): SavingsRateReport {
     sourceByAccountLabel.set(accountSourceKey, accountSource);
   }
 
-  const deltasByMonth = new Map<string, { investment: number; cash: number }>();
   for (const row of netWorth.rows) {
-    months.add(row.month);
     const account = accountById.get(row.account_id);
     if (!account) continue;
-    const deltas = deltasByMonth.get(row.month) ?? { investment: 0, cash: 0 };
     if (INVESTMENT_TYPES.has(account.type)) {
-      deltas.investment += row.contributions_cents;
       accountMonthFor(row.account_id, row.month).investment_delta_cents += row.contributions_cents;
     } else if (CASH_TYPES.has(account.type)) {
-      deltas.cash += row.contributions_cents;
       accountMonthFor(row.account_id, row.month).cash_delta_cents += row.contributions_cents;
     }
-    deltasByMonth.set(row.month, deltas);
   }
-
-  const firstIncomeMonth = [...incomeByMonth.keys()].sort()[0] ?? null;
-  const rows = [...months]
-    .filter((month) => firstIncomeMonth === null || month >= firstIncomeMonth)
-    .sort()
-    .map((month): SavingsRateMonthlyRow => {
-      const income_cents = incomeByMonth.get(month) ?? 0;
-      const market_income_cents = marketIncomeByMonth.get(month) ?? 0;
-      const deltas = deltasByMonth.get(month) ?? { investment: 0, cash: 0 };
-      return {
-        month,
-        income_cents,
-        market_income_cents,
-        income_ex_market_gains_cents: income_cents - market_income_cents,
-        ...periodAllocation({
-          income_cents: income_cents - market_income_cents,
-          investment_delta_cents: deltas.investment,
-          cash_delta_cents: deltas.cash,
-        }),
-      };
-    });
 
   return {
     accounts: netWorth.accounts.map(({ id, name, institution, type }) => ({
@@ -677,7 +622,6 @@ export function getSavingsRateReport(): SavingsRateReport {
       institution,
       type,
     })),
-    rows,
     account_months: [...accountMonths.values()].filter(
       (row) => firstIncomeMonth === null || row.month >= firstIncomeMonth,
     ),

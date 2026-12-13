@@ -190,7 +190,8 @@
 }
 .analytics-summary {
   display: grid;
-  grid-template-columns: 1.15fr 1fr 1fr;
+  grid-template-columns: 1.17fr 1fr 1fr 0.8fr;
+  column-gap: 10px;
   padding: 24px;
   background: linear-gradient(
     100deg,
@@ -207,7 +208,7 @@
 }
 .analytics-summary > div + div {
   border-left: 1px solid var(--hairline);
-  padding-left: clamp(16px, 3cqi, 42px);
+  padding-left: clamp(12px, 2cqi, 32px);
 }
 .analytics-summary span {
   display: flex;
@@ -227,7 +228,7 @@
   background: var(--data-expense);
 }
 .analytics-summary strong {
-  font-size: clamp(18px, 2.65cqi, 30px);
+  font-size: clamp(17px, 2.35cqi, 30px);
   font-weight: 600;
   letter-spacing: -0.035em;
   line-height: 1.2;
@@ -235,8 +236,73 @@
   overflow-wrap: anywhere;
 }
 .flow-net strong {
-  font-size: clamp(21px, 3.2cqi, 36px);
+  font-size: clamp(19px, 2.7cqi, 36px);
   color: var(--color-accent);
+}
+
+.savings-toggle {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  background: transparent;
+  padding: 0;
+  border: none;
+  cursor: pointer;
+  color: var(--text-primary);
+  text-align: left;
+  font: inherit;
+}
+.savings-toggle:hover span,
+.savings-toggle[aria-expanded='true'] span {
+  color: var(--color-accent);
+}
+.savings-toggle[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.savings-breakdown {
+  padding: 18px 24px;
+  display: grid;
+  grid-template-columns: minmax(290px, 1fr) 1.35fr;
+  gap: 16px 32px;
+  border-bottom: 1px solid var(--hairline);
+  color: var(--text-secondary);
+  background: var(--bg-surface);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+.savings-breakdown dl {
+  margin: 0;
+}
+.savings-breakdown dl div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 3px 0;
+}
+.savings-breakdown dl div:last-child {
+  margin-top: 5px;
+  border-top: 1px solid var(--hairline);
+  padding-top: 8px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.savings-breakdown dd {
+  margin: 0;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.savings-breakdown p + p,
+.savings-breakdown details {
+  margin-top: 8px;
+}
+.savings-breakdown summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.savings-breakdown summary + dl {
+  margin: 8px 0;
 }
 .flow-report > .analytics-chart-header {
   padding: 18px 22px 0;
@@ -246,6 +312,7 @@
   justify-content: space-between;
 }
 .chart-switch {
+  flex-wrap: wrap;
   padding: 3px;
   gap: 2px;
   background: var(--bg-surface);
@@ -278,8 +345,10 @@
   margin: 18px 22px 14px;
 }
 .report-chart .chart-container,
-.analytics-expanded-chart .chart-container {
+.analytics-expanded-chart .chart-container,
+.report-chart .report-placeholder {
   min-height: 0;
+  height: 100%;
 }
 .flow-caption {
   padding: 12px 22px;
@@ -331,25 +400,27 @@
   .analytics-controls {
     width: 100%;
   }
+  .analytics-chart-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+}
+@container (max-width:790px) {
+  .savings-breakdown {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 16px;
+  }
   .analytics-summary {
     padding: 16px;
     grid-template-columns: 1fr 1fr;
     row-gap: 14px;
   }
-  .analytics-summary .flow-net {
-    grid-column: 1/-1;
-  }
-  .flow-net strong {
-    font-size: 30px;
-  }
-  .analytics-summary > div:nth-child(2) {
+  .analytics-summary > div:nth-child(3) {
     border: 0;
     padding: 0;
   }
-  .analytics-chart-actions {
-    width: 100%;
-    justify-content: space-between;
-  }
+}
+@container (max-width:675px) {
   .analytics-card {
     padding: 16px;
   }
@@ -898,14 +969,18 @@
   overflow: auto;
 }
 .cash-flow-row {
-  grid-template-columns: minmax(105px, 1.2fr) repeat(4, minmax(100px, 1fr));
-  min-width: 600px;
+  grid-template-columns: minmax(100px, 1.15fr) repeat(5, minmax(95px, 1fr));
+  min-width: 675px;
+  width: 100%;
   padding-block: 9px;
   font-size: var(--text-sm);
   cursor: pointer;
 }
 
-.cash-flow-row:hover,
+.cash-flow-row:disabled {
+  cursor: default;
+}
+.cash-flow-row:enabled:hover,
 .drilldown-row:hover {
   background: var(--bg-hover);
 }
@@ -1204,7 +1279,20 @@
     flex-wrap: wrap;
   }
 }
-@container (max-width:520px) {
+@container (max-width:560px) {
+  .chart-switch {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .chart-switch svg {
+    display: none;
+  }
+  .chart-switch button {
+    padding-inline: 4px;
+  }
+}
+@container (max-width:720px) {
   .report-chart:has(.cash-flow-table) {
     height: auto;
     max-height: 330px;
@@ -1235,6 +1323,9 @@
   }
   .report-chart .cash-flow-row span:nth-child(4)::before {
     content: 'Net flow';
+  }
+  .report-chart .cash-flow-row span:nth-child(5)::before {
+    content: 'Savings rate';
   }
   .report-chart .cash-flow-row span:last-child {
     grid-area: 1/2;

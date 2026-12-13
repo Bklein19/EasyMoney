@@ -61,7 +61,7 @@ test('net worth income source report reads current annotations without altering 
   db.prepare('DELETE FROM categories WHERE id IN (?, ?)').run(incomeCategoryId, transferCategoryId);
 });
 
-test('statement contribution evidence replaces overlapping activity totals without adding transactions', () => {
+test('statement contribution evidence replaces overlapping activity totals without adding transactions', async () => {
   initDatabase();
   const accountId = insertRow('accounts', {
     name: `Retirement ${crypto.randomUUID()}`,
@@ -98,6 +98,18 @@ test('statement contribution evidence replaces overlapping activity totals witho
     description: 'Employee contribution',
   });
   const rows = getInvestmentNetWorthReport().rows.filter((row) => row.account_id === accountId);
+  const scope = { accountIds: [Number(accountId)] };
+  const full = await getAnalyticsReport(scope);
+  expect(full.summary.savings).toMatchObject({ contributions: 200, statementAdjustment: 100 });
+  const closingDay = await getAnalyticsReport({
+    ...scope,
+    startDate: '2026-02-28',
+    endDate: '2026-02-28',
+  });
+  expect(closingDay.summary.savings).toMatchObject({ contributions: 100, rate: null });
+  expect(closingDay.cashFlow[0]?.transactionIds).toEqual([]);
+  const filtered = await getAnalyticsReport({ ...scope, categoryFilterIds: ['uncategorized'] });
+  expect(filtered.summary.savings).toMatchObject({ contributions: 100, statementAdjustment: 0 });
   expect(rows.reduce((s, r) => s + r.contributions_cents, 0)).toBe(20000);
   expect(rows.reduce((s, r) => s + (r.gains_cents ?? 0), 0)).toBe(80000);
   expect(

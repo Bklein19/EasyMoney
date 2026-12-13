@@ -42,3 +42,11 @@ test('drop insertion matches the indicated edge in either direction', () => {
   expect(insertSidebarPath(['a', 'b', 'c'], 'c', 'a', 'after')).toEqual(['a', 'c', 'b']);
   expect(insertSidebarPath(['a', 'b', 'c'], 'b', 'b', 'after')).toEqual(['a', 'b', 'c']);
 });
+
+test('retired savings shortcut disappears without resetting other sidebar choices', () => {
+  const old = ['/import', '/savings-rate', '/'];
+  const settings = readSidebarPreferences(JSON.stringify({ order: old, visible: old }));
+  expect(settings.visible).toEqual(['/import', '/']);
+  expect(settings.order).not.toContain('/savings-rate');
+  expect(settings.order.slice(0, 2)).toEqual(['/import', '/']);
+});

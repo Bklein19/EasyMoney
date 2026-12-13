@@ -3406,6 +3406,88 @@ test('account sets scope transaction pages, totals, analytics and bulk categoriz
   await expect(caller.transactions.list({ accountIds: [-1] })).rejects.toThrow();
 });
 
+test('Analytics measures retained activity and explains the difference from net cash flow', async () => {
+  const cash = Number(insertRow('accounts', { name: 'Checking', type: 'checking' }));
+  const card = Number(insertRow('accounts', { name: 'Card', type: 'credit' }));
+  const fund = Number(insertRow('accounts', { name: 'Fund', type: 'retirement' }));
+  const accountIds = [cash, card, fund];
+  const add = (
+    accountId: number,
+    date: string,
+    amountCents: number,
+    description: string,
+    transactionKind = 'activity',
+  ) =>
+    insertRow('ledgerTransactions', {
+      accountId,
+      ledgerTransactionId: crypto.randomUUID(),
+      date,
+      amountCents,
+      description,
+      transactionKind,
+    });
+  insertRow('ledgerBalances', { accountId: cash, month: '2026-03', balanceCents: 10000000 });
+  insertRow('ledgerBalances', { accountId: fund, month: '2026-03', balanceCents: 5000000 });
+  add(cash, '2026-03-01', 100000, 'Pay');
+  add(cash, '2026-03-12', -40000, 'Rent');
+  add(cash, '2026-03-15', -20000, 'To retirement', 'internal_transfer');
+  add(fund, '2026-03-15', 20000, 'Funds received', 'internal_transfer');
+  add(fund, '2026-03-16', 5000, 'Employee contribution', 'investment');
+  add(fund, '2026-03-16', 500, 'Dividend reinvestment', 'investment');
+  add(fund, '2026-03-16', -9000, 'Security trade', 'investment');
+  add(card, '2026-03-18', -15000, 'Dining');
+  add(cash, '2026-03-21', -10000, 'Pay card', 'card_payment');
+  add(card, '2026-03-21', 10000, 'Payment', 'card_payment');
+  add(cash, '2026-04-01', 50000, 'Pay');
+  add(cash, '2026-04-02', -60000, 'Rent');
+  add(fund, '2026-04-02', -5000, 'Funds transferred', 'investment');
+  add(cash, '2026-05-02', -1000, 'Dining');
+
+  const report = await caller.analytics.report({ accountIds, groupMode: 'Monthly' });
+  expect(report.cashFlow[0]).toMatchObject({
+    income: 1000,
+    expenses: 550,
+    net: 450,
+    savings: {
+      cash: 300,
+      contributions: 250,
+      retained: 550,
+      rate: 0.55,
+      difference: 100,
+      nonCashAdjustment: 150,
+      otherCash: -300,
+    },
+  });
+  expect(report.cashFlow[1]!.savings).toMatchObject({
+    cash: -100,
+    contributions: -50,
+    retained: -150,
+    rate: -0.3,
+  });
+  expect(report.cashFlow[2]!.savings).toMatchObject({ retained: -10, rate: null });
+  expect(report.summary.savings).toMatchObject({ retained: 390, rate: 390 / 1500 });
+  const quarterly = await caller.analytics.report({
+    accountIds,
+    groupMode: 'Quarterly',
+    includeTransactions: false,
+  });
+  expect(quarterly.summary).toEqual(report.summary);
+  expect(quarterly.cashFlow).toHaveLength(2);
+  expect(quarterly.cashFlow[0]).toMatchObject({
+    label: 'Q1 2026',
+    startDate: '2026-01-01',
+    endDate: '2026-03-31',
+    savings: report.cashFlow[0]!.savings,
+  });
+  const partial = await caller.analytics.report({
+    accountIds: [cash],
+    startDate: '2026-03-15',
+    endDate: '2026-03-21',
+  });
+  expect(partial.summary.savings).toMatchObject({ cash: -300, contributions: 0, rate: null });
+  expect((await caller.analytics.report({ accountIds: [] })).cashFlow).toEqual([]);
+});
+
 test('trpc analytics report aggregates backend-owned cashflow semantics', async () => {
   const checkingId = insertRow('accounts', {
     name: 'Checking',
@@ -3535,6 +3617,7 @@ test('trpc analytics report aggregates backend-owned cashflow semantics', async 
     categoryFilterMode: 'include',
   });
   expect(diningOnly.summary).toMatchObject({ income: 0, expenses: 25, net: -25 });
+  expect(diningOnly.summary.savings).toMatchObject({ cash: -25, retained: -25, rate: null });
   expect(diningOnly.incomeByCategory).toEqual([]);
   expect(diningOnly.spendingExplorer.amountCents).toBe(2500);
   expect(

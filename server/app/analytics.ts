@@ -1,15 +1,18 @@
 import {
   endOfDay,
   endOfMonth,
+  endOfQuarter,
   endOfWeek,
   endOfYear,
   format,
   parseISO,
   startOfDay,
   startOfMonth,
+  startOfQuarter,
   startOfWeek,
   startOfYear,
 } from 'date-fns';
+import { addActivity, emptyFlow, statementAdjustments, summarizeFlow } from './analyticsSavings';
 import { listAccounts } from './accounts.ts';
 import { listCategories } from './categories.ts';
 import { listTransactions, reportTransactions } from './transactions.ts';
@@ -23,7 +26,7 @@ import {
 } from './transactionSemantics.ts';
 import type { ListTransactionsOptions, TransactionListItem } from './types';
 
-export type AnalyticsGroupMode = 'Auto' | 'Daily' | 'Weekly' | 'Monthly' | 'Yearly';
+export type AnalyticsGroupMode = 'Auto' | 'Daily' | 'Weekly' | 'Monthly' | 'Quarterly' | 'Yearly';
 export type CategoryFilterMode = 'include' | 'exclude';
 
 export interface AnalyticsReportInput {
@@ -65,6 +68,7 @@ function resolveGrouping(transactions: TransactionListItem[], groupMode: Analyti
   if (groupMode === 'Daily') return { labelFormat: 'MMM d', keyFormat: 'yyyy-MM-dd' };
   if (groupMode === 'Weekly') return { labelFormat: 'week', keyFormat: 'week' };
   if (groupMode === 'Monthly') return { labelFormat: 'MMM yyyy', keyFormat: 'yyyy-MM' };
+  if (groupMode === 'Quarterly') return { labelFormat: 'QQQ yyyy', keyFormat: 'yyyy-QQQ' };
   if (groupMode === 'Yearly') return { labelFormat: 'yyyy', keyFormat: 'yyyy' };
 
   // The ledger query is date-descending, and filtering preserves its order.
@@ -83,19 +87,23 @@ function periodFor(date: string, keyFormat: string, labelFormat: string) {
   const periodStart =
     keyFormat === 'yyyy'
       ? startOfYear(dateObj)
-      : keyFormat === 'yyyy-MM'
-        ? startOfMonth(dateObj)
-        : keyFormat === 'week'
-          ? weekStart
-          : startOfDay(dateObj);
+      : keyFormat === 'yyyy-QQQ'
+        ? startOfQuarter(dateObj)
+        : keyFormat === 'yyyy-MM'
+          ? startOfMonth(dateObj)
+          : keyFormat === 'week'
+            ? weekStart
+            : startOfDay(dateObj);
   const periodEnd =
     keyFormat === 'yyyy'
       ? endOfYear(dateObj)
-      : keyFormat === 'yyyy-MM'
-        ? endOfMonth(dateObj)
-        : keyFormat === 'week'
-          ? endOfWeek(dateObj)
-          : endOfDay(dateObj);
+      : keyFormat === 'yyyy-QQQ'
+        ? endOfQuarter(dateObj)
+        : keyFormat === 'yyyy-MM'
+          ? endOfMonth(dateObj)
+          : keyFormat === 'week'
+            ? endOfWeek(dateObj)
+            : endOfDay(dateObj);
 
   return {
     key,
@@ -210,14 +218,11 @@ export async function getAnalyticsReport(
     analyticsContext(input);
   const analysisTransactionIds: number[] = [];
   const expenses: TransactionListItem[] = [];
-  const periods = new Map<string, ReturnType<typeof periodFor>>();
+  const adjustments = statementAdjustments(input, Object.values(accountMap));
 
   const summary = {
-    income: 0,
-    expenses: 0,
     internalMovement: 0,
     investments: 0,
-    net: 0,
     transactionCount: categoryScopedTransactions.length,
   };
 
@@ -226,20 +231,34 @@ export async function getAnalyticsReport(
     input.groupMode ?? 'Auto',
   );
 
-  const cashFlowByPeriod = new Map<
-    string,
-    {
-      key: string;
-      label: string;
-      startDate: string;
-      endDate: string;
-      income: number;
-      expenses: number;
-      net: number;
-      categoryAmounts: Record<string, number>;
-      transactionIds: number[];
-    }
-  >();
+  type Period = ReturnType<typeof periodFor> & {
+    flow: ReturnType<typeof emptyFlow>;
+    categoryAmounts: Record<string, number>;
+    transactionIds: number[];
+  };
+  const cashFlowByPeriod = new Map<string, Period>();
+  const periods = new Map<string, Period>();
+  function periodForDate(date: string): Period {
+    const cacheKey =
+      date.length === 10 && (keyFormat === 'yyyy' || keyFormat === 'yyyy-MM')
+        ? date.slice(0, keyFormat.length)
+        : date;
+    const known = periods.get(cacheKey);
+    if (known) return known;
+    const period = periodFor(date, keyFormat, labelFormat);
+    const row = cashFlowByPeriod.get(period.key) ?? {
+      ...period,
+      flow: emptyFlow(),
+      categoryAmounts: {},
+      transactionIds: [],
+    };
+    periods.set(cacheKey, row);
+    cashFlowByPeriod.set(period.key, row);
+    return row;
+  }
+  for (const { date, cents } of adjustments) {
+    periodForDate(date).flow.adjustment += cents;
+  }
   const spendingByCategory = new Map<
     string,
     {
@@ -291,13 +310,10 @@ export async function getAnalyticsReport(
     if (++processed % 512 === 0) await Bun.sleep(0);
 
     const flow = getTransactionFlow(transaction, accountMap, categoryMap);
-    if (flow === 'income') summary.income += transaction.amount;
-    else if (flow === 'expense') summary.expenses += Math.abs(transaction.amount);
-    else if (flow === 'investment') summary.investments += Math.abs(transaction.amount);
+    if (flow === 'investment') summary.investments += Math.abs(transaction.amount);
     else if (flow === 'transfer' || flow === 'card_payment' || flow === 'internal_transfer') {
       summary.internalMovement += Math.abs(transaction.amount);
     }
-    if (flow === 'expense') expenses.push(transaction);
     if (
       includeTransactions &&
       flow !== 'transfer' &&
@@ -306,41 +322,14 @@ export async function getAnalyticsReport(
       flow !== 'investment'
     )
       analysisTransactionIds.push(transaction.id);
-    // The ledger stores calendar days. A monthly or yearly label is shared
-    // by every day in that period. Leave timestamp inputs to parseISO.
-    const date = transaction.date;
-    const cacheKey =
-      date.length === 10 && (keyFormat === 'yyyy' || keyFormat === 'yyyy-MM')
-        ? date.slice(0, keyFormat.length)
-        : date;
-    let period = periods.get(cacheKey);
-    if (!period) {
-      period = periodFor(transaction.date, keyFormat, labelFormat);
-      periods.set(cacheKey, period);
-    }
-    const periodRow = cashFlowByPeriod.get(period.key) ?? {
-      key: period.key,
-      label: period.label,
-      startDate: period.startDate,
-      endDate: period.endDate,
-      income: 0,
-      expenses: 0,
-      net: 0,
-      categoryAmounts: {},
-      transactionIds: [],
-    };
-    if (flow === 'income') periodRow.income += transaction.amount;
+    const period = periodForDate(transaction.date);
+    addActivity(period.flow, transaction, flow);
+    period.transactionIds.push(transaction.id);
     if (flow === 'expense') {
-      const amount = Math.abs(transaction.amount);
+      expenses.push(transaction);
       const name = categoryName(transaction);
-      periodRow.expenses += amount;
-      periodRow.categoryAmounts[name] = (periodRow.categoryAmounts[name] ?? 0) + amount;
-    }
-    periodRow.net = periodRow.income - periodRow.expenses;
-    periodRow.transactionIds.push(transaction.id);
-    cashFlowByPeriod.set(period.key, periodRow);
-
-    if (flow === 'expense') {
+      period.categoryAmounts[name] =
+        (period.categoryAmounts[name] ?? 0) + Math.abs(transaction.amount);
       const key = categoryKey(transaction);
       const categoryRow = spendingByCategory.get(key) ?? {
         id: key,
@@ -405,11 +394,16 @@ export async function getAnalyticsReport(
     }
   }
 
-  summary.net = summary.income - summary.expenses;
+  const totals = emptyFlow();
+  for (const { flow } of cashFlowByPeriod.values()) {
+    for (const key of Object.keys(totals) as Array<keyof typeof totals>) totals[key] += flow[key];
+  }
   return {
     input,
-    summary,
-    cashFlow: [...cashFlowByPeriod.values()].sort((a, b) => a.key.localeCompare(b.key)),
+    summary: { ...summary, ...summarizeFlow(totals) },
+    cashFlow: [...cashFlowByPeriod.values()]
+      .sort((a, b) => a.key.localeCompare(b.key))
+      .map(({ flow, ...period }) => ({ ...period, ...summarizeFlow(flow) })),
     spendingByCategory: [...spendingByCategory.values()].sort((a, b) => b.amount - a.amount),
     spendingExplorer: buildSpendingTree(expenses, categories),
     topMerchants: [...merchants.values()].sort((a, b) => b.amount - a.amount).slice(0, 10),
