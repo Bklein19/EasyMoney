@@ -248,7 +248,7 @@ function AppRoutes({ reportSelectedIds }: AppRoutesProps) {
       <Route path="/net-worth" element={<NetWorthPage selectedIds={reportSelectedIds} />} />
       <Route path="/performance" element={<Navigate to="/net-worth?view=performance" replace />} />
       <Route path="/savings-rate" element={<Navigate to="/?view=savings-rate" replace />} />
-      <Route path="/retirement" element={<RetirementPage selectedIds={reportSelectedIds} />} />
+      <Route path="/retirement" element={<RetirementPage />} />
       <Route path="/investments" element={<Navigate to="/net-worth" replace />} />
       <Route path="/import" element={<ImportPage />} />
       <Route path="/backups" element={<BackupsPage />} />

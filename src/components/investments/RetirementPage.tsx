@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useState, useDeferredValue } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { Link } from 'react-router';
 import {
   Area,
   CartesianGrid,
@@ -12,750 +13,697 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Info } from 'lucide-react';
-import './ReportPages.css';
+import { Bookmark, RotateCcw } from 'lucide-react';
 import { trpc } from '../../api/trpc';
+import type { Planner, RetirementHistory, Scenario } from '../../../server/app/retirement';
+import type { ProjectionInput, projectRetirement } from '../../../server/app/retirementProjection';
+import { portfolioFor } from '../../../server/app/retirementInputs';
+import { useRetirementPlan } from './useRetirementPlan';
+import { formatCurrencyCompact } from '../../utils/formatters';
+import DataCompleteness from '../shared/DataCompleteness';
+import './ReportPages.css';
+import './Retirement.css';
 
-interface AccountSummary {
-  id: number;
-  name: string;
-  institution: string;
-  type: string;
-  classification: string;
-}
+type Result = ReturnType<typeof projectRetirement>;
+const money = new Intl.NumberFormat('en-US', {
+  style: 'currency',
+  currency: 'USD',
+  maximumFractionDigits: 0,
+}).format;
+const percent = new Intl.NumberFormat('en-US', { style: 'percent', maximumFractionDigits: 1 })
+  .format;
 
-interface MonthlyRow {
-  month: string;
-  account_id: number;
-  contributions_cents: number;
-  dividends_cents: number;
-  interest_cents: number;
-  gains_cents: number | null;
-  end_balance_cents: number | null;
-}
-
-interface NetWorthReport {
-  accounts: AccountSummary[];
-  rows: MonthlyRow[];
-}
-
-interface SavingsRateAccountMonth {
-  account_id: number;
-  month: string;
-  income_cents: number;
-  market_income_cents: number;
-}
-
-interface SavingsRateReport {
-  account_months: SavingsRateAccountMonth[];
-}
-
-interface RetirementPoint {
-  age: number;
-  year: number;
-  p5: number;
-  p50: number;
-  p95: number;
-  cumulativeContributions: number;
-  medianGains: number;
-}
-
-interface TrialResult {
-  balances: number[];
-  cumulativeContributions: number[];
-  investmentGains: number[];
-  success: boolean;
-}
-
-const CURRENT_YEAR = new Date().getFullYear();
-const TRIAL_COUNT = 500;
-const END_AGE = 95;
-
-const fmtUsd = (v: number) =>
-  v.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
-
-const fmtPct = (v: number) =>
-  v.toLocaleString('en-US', {
-    style: 'percent',
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  });
-
-const fmtUsdAxis = (v: number) =>
-  Math.abs(v) >= 999_500_000
-    ? `$${(v / 1_000_000_000).toFixed(Math.abs(v) >= 10_000_000_000 ? 0 : 1).replace(/\.0$/, '')}B`
-    : Math.abs(v) >= 999_500
-      ? `$${(v / 1_000_000).toFixed(Math.abs(v) >= 10_000_000 ? 0 : 1).replace(/\.0$/, '')}M`
-      : Math.abs(v) >= 1000
-        ? `$${(v / 1000).toFixed(0)}k`
-        : `$${v.toFixed(0)}`;
-
-const chartTheme = {
-  axis: 'var(--chart-axis)',
-  grid: 'var(--chart-grid)',
-  zero: 'var(--chart-zero)',
-  tooltipContent: {
-    background: 'var(--tooltip-bg)',
-    border: '1px solid var(--tooltip-border)',
-    borderRadius: 8,
-  },
-  tooltipLabel: { color: 'var(--text-muted)' },
-};
-
-const xorshift32 = (seed: number) => {
-  let state = seed || 1;
-  return () => {
-    state ^= state << 13;
-    state ^= state >>> 17;
-    state ^= state << 5;
-    return (state >>> 0) / 4294967296;
-  };
-};
-
-const normalSample = (random: () => number) => {
-  const u1 = Math.max(random(), Number.EPSILON);
-  const u2 = random();
-  return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
-};
-
-const percentile = (values: number[], p: number) => {
-  if (values.length === 0) return 0;
-  const sorted = [...values].sort((a, b) => a - b);
-  const index = (sorted.length - 1) * p;
-  const lower = Math.floor(index);
-  const upper = Math.ceil(index);
-  if (lower === upper) return sorted[lower] ?? 0;
-  const weight = index - lower;
-  return (sorted[lower] ?? 0) * (1 - weight) + (sorted[upper] ?? 0) * weight;
-};
-
-const clampNumber = (value: number, min: number, max: number) =>
-  Math.min(max, Math.max(min, value));
-const parseInput = (value: string, fallback: number) => {
-  if (value.trim() === '') return fallback;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : fallback;
-};
-
-function inferCurrentBalance(report: NetWorthReport | null, selectedIds: Set<number>) {
-  if (!report) return 0;
-  const rows = [...report.rows]
-    .filter((row) => selectedIds.has(row.account_id) && row.end_balance_cents !== null)
-    .sort((a, b) => a.month.localeCompare(b.month));
-  const latestByAccount = new Map<number, number>();
-  for (const row of rows) latestByAccount.set(row.account_id, (row.end_balance_cents ?? 0) / 100);
-  return [...latestByAccount.values()].reduce((sum, balance) => sum + balance, 0);
-}
-
-function inferAnnualContribution(report: NetWorthReport | null, selectedIds: Set<number>) {
-  if (!report) return 0;
-  const months = [...new Set(report.rows.map((row) => row.month))].sort();
-  const recentMonths = new Set(months.slice(-12));
-  return report.rows.reduce((sum, row) => {
-    if (!selectedIds.has(row.account_id) || !recentMonths.has(row.month)) return sum;
-    return sum + Math.max(0, row.contributions_cents / 100);
-  }, 0);
-}
-
-function inferAnnualIncome(report: SavingsRateReport | null, selectedIds: Set<number>) {
-  if (!report) return 0;
-  const months = [...new Set(report.account_months.map((row) => row.month))].sort();
-  const recentMonths = new Set(months.slice(-12));
-  return report.account_months.reduce((sum, row) => {
-    if (!selectedIds.has(row.account_id) || !recentMonths.has(row.month)) return sum;
-    return sum + Math.max(0, (row.income_cents - row.market_income_cents) / 100);
-  }, 0);
-}
-
-function estimateSocialSecurity(annualIncome: number) {
-  if (annualIncome <= 0) return 0;
-  return Math.round(Math.min(60000, Math.max(12000, annualIncome * 0.35)) / 1000) * 1000;
-}
-
-function runProjection({
-  currentBalance,
-  currentAge,
-  retirementAge,
-  annualContribution,
-  annualSpend,
-  annualSocialSecurity,
-  socialSecurityAge,
-  expectedReturn,
-  volatility,
-  inflation,
-  contributionIncrease,
+function NumberField({
+  label,
+  value,
+  min,
+  max,
+  step = 1,
+  change,
 }: {
-  currentBalance: number;
-  currentAge: number;
-  retirementAge: number;
-  annualContribution: number;
-  annualSpend: number;
-  annualSocialSecurity: number;
-  socialSecurityAge: number;
-  expectedReturn: number;
-  volatility: number;
-  inflation: number;
-  contributionIncrease: number;
+  label: string;
+  value: number | null;
+  min: number;
+  max: number;
+  step?: number;
+  change: (value: number) => void;
 }) {
-  const horizonYears = Math.max(1, END_AGE - currentAge);
-  const trialResults: TrialResult[] = [];
-
-  for (let trial = 0; trial < TRIAL_COUNT; trial += 1) {
-    const random = xorshift32(0x9e3779b9 + trial * 1013904223);
-    let balance = Math.max(0, currentBalance);
-    let contribution = Math.max(0, annualContribution);
-    let spend = Math.max(0, annualSpend);
-    let socialSecurity = Math.max(0, annualSocialSecurity);
-    let cumulativeContributions = 0;
-    let investmentGains = 0;
-    let success = true;
-    const balances: number[] = [];
-    const cumulativeContributionHistory: number[] = [];
-    const investmentGainHistory: number[] = [];
-
-    for (let yearOffset = 0; yearOffset <= horizonYears; yearOffset += 1) {
-      const age = currentAge + yearOffset;
-      balances.push(Math.max(0, balance));
-      cumulativeContributionHistory.push(cumulativeContributions);
-      investmentGainHistory.push(investmentGains);
-      if (yearOffset === horizonYears) break;
-
-      const sampledReturn = expectedReturn + volatility * normalSample(random);
-      const gain = balance * sampledReturn;
-      investmentGains += gain;
-      balance = Math.max(0, balance + gain);
-
-      if (age < retirementAge) {
-        balance += contribution;
-        cumulativeContributions += contribution;
-        contribution *= 1 + contributionIncrease;
-      } else {
-        const benefit = age >= socialSecurityAge ? socialSecurity : 0;
-        balance -= Math.max(0, spend - benefit);
-        if (balance <= 0) {
-          balance = 0;
-          success = false;
-        }
-        spend *= 1 + inflation;
-        socialSecurity *= 1 + inflation;
-      }
-    }
-
-    trialResults.push({
-      balances,
-      cumulativeContributions: cumulativeContributionHistory,
-      investmentGains: investmentGainHistory,
-      success,
-    });
-  }
-
-  const points: RetirementPoint[] = [];
-  for (let index = 0; index <= horizonYears; index += 1) {
-    const balances = trialResults.map((trial) => trial.balances[index] ?? 0);
-    const gains = trialResults.map((trial) => trial.investmentGains[index] ?? 0);
-    points.push({
-      age: currentAge + index,
-      year: CURRENT_YEAR + index,
-      p5: percentile(balances, 0.05),
-      p50: percentile(balances, 0.5),
-      p95: percentile(balances, 0.95),
-      cumulativeContributions: trialResults[0]?.cumulativeContributions[index] ?? 0,
-      medianGains: percentile(gains, 0.5),
-    });
-  }
-
-  return {
-    points,
-    successRate: trialResults.filter((trial) => trial.success).length / trialResults.length,
-  };
+  const [draft, setDraft] = useState<string | null>(null);
+  const valid =
+    draft === null ||
+    (draft !== '' &&
+      Number(draft) >= min &&
+      Number(draft) <= max &&
+      (step !== 1 || Number.isInteger(Number(draft))));
+  return (
+    <label className="plan-field">
+      <span>{label}</span>
+      <input
+        className="input input--sm"
+        type="number"
+        min={min}
+        max={max}
+        step={step}
+        value={draft ?? value ?? ''}
+        aria-invalid={!valid}
+        onChange={(event) => {
+          setDraft(event.target.value);
+          if (event.target.value && event.target.validity.valid) change(event.target.valueAsNumber);
+        }}
+        onBlur={() => setDraft(null)}
+      />
+    </label>
+  );
 }
 
-export function RetirementPage({ selectedIds: selectedIdsProp }: { selectedIds?: Set<number> }) {
-  const netWorthQuery = useQuery(trpc.reports.netWorth.queryOptions());
-  const savingsRateQuery = useQuery(trpc.reports.savingsRate.queryOptions());
-  const netWorthReport = (netWorthQuery.data || null) as NetWorthReport | null;
-  const savingsReport = (savingsRateQuery.data || null) as SavingsRateReport | null;
-  const [currentAge, setCurrentAge] = useState('35');
-  const [retirementAge, setRetirementAge] = useState('65');
-  const [expectedReturnPct, setExpectedReturnPct] = useState('6');
-  const [volatilityPct, setVolatilityPct] = useState('12');
-  const [inflationPct, setInflationPct] = useState('2.5');
-  const [contributionIncreasePct, setContributionIncreasePct] = useState('2');
-  const [annualContribution, setAnnualContribution] = useState('18000');
-  const [annualSpend, setAnnualSpend] = useState('90000');
-  const [socialSecurityAge, setSocialSecurityAge] = useState('67');
-  const [annualSocialSecurity, setAnnualSocialSecurity] = useState('0');
-  const [zoomRange, setZoomRange] = useState<{ left: number; right: number } | null>(null);
-  const [dragStartAge, setDragStartAge] = useState<number | null>(null);
-  const [dragEndAge, setDragEndAge] = useState<number | null>(null);
-  const seededInputs = useRef(false);
-
-  const allAccountIds = useMemo(
-    () => new Set(netWorthReport?.accounts.map((account) => account.id) ?? []),
-    [netWorthReport],
-  );
-  const selectedIds = selectedIdsProp && selectedIdsProp.size > 0 ? selectedIdsProp : allAccountIds;
-  const currentBalance = useMemo(
-    () => inferCurrentBalance(netWorthReport, selectedIds),
-    [netWorthReport, selectedIds],
-  );
-  const inferredContribution = useMemo(
-    () => inferAnnualContribution(netWorthReport, selectedIds),
-    [netWorthReport, selectedIds],
-  );
-  const inferredIncome = useMemo(
-    () => inferAnnualIncome(savingsReport, selectedIds),
-    [savingsReport, selectedIds],
-  );
-  const inferredSocialSecurity = useMemo(
-    () => estimateSocialSecurity(inferredIncome),
-    [inferredIncome],
-  );
-
-  useEffect(() => {
-    if (seededInputs.current || !netWorthReport || !savingsReport) return;
-    if (inferredContribution > 0)
-      setAnnualContribution(String(Math.round(inferredContribution / 100) * 100));
-    if (inferredIncome > 0)
-      setAnnualSpend(String(Math.round(Math.max(40000, inferredIncome * 0.75) / 1000) * 1000));
-    if (inferredSocialSecurity > 0) setAnnualSocialSecurity(String(inferredSocialSecurity));
-    seededInputs.current = true;
-  }, [inferredContribution, inferredIncome, inferredSocialSecurity, netWorthReport, savingsReport]);
-
-  const sanitizedCurrentAge = clampNumber(Math.round(parseInput(currentAge, 35)), 18, 94);
-  const sanitizedRetirementAge = clampNumber(
-    Math.round(parseInput(retirementAge, 65)),
-    sanitizedCurrentAge + 1,
-    END_AGE,
-  );
-  const annualContributionValue = Math.max(0, parseInput(annualContribution, 0));
-  const annualSpendValue = Math.max(0, parseInput(annualSpend, 0));
-  const annualSocialSecurityValue = Math.max(0, parseInput(annualSocialSecurity, 0));
-  const expectedReturnPctValue = parseInput(expectedReturnPct, 0);
-  const volatilityPctValue = Math.max(0, parseInput(volatilityPct, 0));
-  const inflationPctValue = Math.max(0, parseInput(inflationPct, 0));
-  const contributionIncreasePctValue = Math.max(0, parseInput(contributionIncreasePct, 0));
-  const socialSecurityAgeValue = clampNumber(
-    Math.round(parseInput(socialSecurityAge, 67)),
-    sanitizedCurrentAge,
-    END_AGE,
-  );
-
-  const projection = useMemo(
-    () =>
-      runProjection({
-        currentBalance,
-        currentAge: sanitizedCurrentAge,
-        retirementAge: sanitizedRetirementAge,
-        annualContribution: annualContributionValue,
-        annualSpend: annualSpendValue,
-        annualSocialSecurity: annualSocialSecurityValue,
-        socialSecurityAge: socialSecurityAgeValue,
-        expectedReturn: expectedReturnPctValue / 100,
-        volatility: volatilityPctValue / 100,
-        inflation: inflationPctValue / 100,
-        contributionIncrease: contributionIncreasePctValue / 100,
-      }),
-    [
-      annualContributionValue,
-      annualSocialSecurityValue,
-      annualSpendValue,
-      contributionIncreasePctValue,
-      currentBalance,
-      expectedReturnPctValue,
-      inflationPctValue,
-      sanitizedCurrentAge,
-      sanitizedRetirementAge,
-      socialSecurityAgeValue,
-      volatilityPctValue,
-    ],
-  );
-
-  const retirementPoint =
-    projection.points.find((point) => point.age === sanitizedRetirementAge) ??
-    projection.points.at(-1);
-  const finalPoint = projection.points.at(-1);
-  const displayedPoints = useMemo(
-    () =>
-      zoomRange
-        ? projection.points.filter(
-            (point) => point.age >= zoomRange.left && point.age <= zoomRange.right,
-          )
-        : projection.points,
-    [projection.points, zoomRange],
-  );
-  const dragLeft =
-    dragStartAge !== null && dragEndAge !== null ? Math.min(dragStartAge, dragEndAge) : null;
-  const dragRight =
-    dragStartAge !== null && dragEndAge !== null ? Math.max(dragStartAge, dragEndAge) : null;
-
-  const beginChartDrag = (activeLabel: unknown) => {
-    const age = Number(activeLabel);
-    if (!Number.isFinite(age)) return;
-    setDragStartAge(age);
-    setDragEndAge(age);
-  };
-
-  const updateChartDrag = (activeLabel: unknown) => {
-    if (dragStartAge === null) return;
-    const age = Number(activeLabel);
-    if (!Number.isFinite(age)) return;
-    setDragEndAge(age);
-  };
-
-  const finishChartDrag = () => {
-    if (dragStartAge !== null && dragEndAge !== null && Math.abs(dragEndAge - dragStartAge) >= 1) {
-      setZoomRange({
-        left: Math.min(dragStartAge, dragEndAge),
-        right: Math.max(dragStartAge, dragEndAge),
-      });
-    }
-    setDragStartAge(null);
-    setDragEndAge(null);
-  };
-
-  const reportError = netWorthQuery.error || savingsRateQuery.error;
-  if (reportError)
-    return (
-      <div className="page page-retirement">
-        <div className="meta import-error">{String(reportError)}</div>
-      </div>
-    );
-  if (!netWorthReport)
-    return (
-      <div className="page page-retirement">
-        <div className="empty-state">Loading...</div>
-      </div>
-    );
-
+function Slider({
+  label,
+  value,
+  max,
+  change,
+  age = false,
+  min = 0,
+  hint,
+}: {
+  label: string;
+  value: number | null;
+  max: number;
+  change: (value: number) => void;
+  age?: boolean;
+  min?: number;
+  hint?: string;
+}) {
   return (
-    <div className="page page-retirement">
-      <div className="page__header report-page__header">
-        <div>
-          <h1 className="page__title">Retirement</h1>
-          <p className="page__subtitle">
-            Monte Carlo style portfolio projection using selected report accounts.
+    <div className="plan-slider">
+      <NumberField
+        label={label}
+        value={value}
+        change={change}
+        min={min}
+        max={age ? 95 : 10000000}
+      />
+      <input
+        type="range"
+        aria-label={label + ' slider'}
+        min={age ? min : 0}
+        max={max}
+        step={age ? 1 : 50}
+        value={value ?? min}
+        onChange={(e) => change(Math.max(min, e.target.valueAsNumber))}
+      />
+      {hint && <small>{hint}</small>}
+    </div>
+  );
+}
+
+function Projection({ input }: { input: ProjectionInput }) {
+  const deferred = useDeferredValue(input);
+  const query = useQuery({
+    ...trpc.reports.projection.queryOptions(deferred),
+    gcTime: 30000,
+    staleTime: Infinity,
+    placeholderData: (previous) => previous,
+  });
+  if (query.error)
+    return (
+      <p role="alert">
+        Unable to calculate.{' '}
+        <button className="btn btn--secondary" onClick={() => void query.refetch()}>
+          Retry
+        </button>
+      </p>
+    );
+  if (!query.data) return <p role="status">Calculating your projection…</p>;
+  const result = query.data;
+  const finding = result.assumptions.mode === 'earliest';
+  const title = finding
+    ? result.earliestAge === null
+      ? 'No age meets your goal through 95'
+      : result.earliestAge === result.assumptions.age
+        ? 'Your plan meets the goal today'
+        : 'You could retire at ' + result.earliestAge
+    : 'Retiring at ' +
+      result.retirementAge +
+      (result.meetsGoal ? ' meets your goal' : ' falls short of your goal');
+  const extra =
+    result.requiredMonthly === null ? null : result.requiredMonthly - result.assumptions.savings;
+  const cut = result.assumptions.spending - result.affordableMonthly;
+  return (
+    <div className="plan-results" aria-busy={query.isFetching}>
+      <div className="plan-answer">
+        <div aria-live="polite">
+          <h2>{title}</h2>
+          <p>
+            At {result.retirementAge},{' '}
+            <strong>{percent(result.successCount / result.trials)}</strong> of simulations cover
+            spending through age 95. Your goal is {result.assumptions.confidence}%.
           </p>
         </div>
-      </div>
-
-      <div className="totals-row retirement-summary-row">
-        <div className="total-card total-card-highlight">
-          <div className="total-label">Success probability</div>
-          <div className="total-value">{fmtPct(projection.successRate)}</div>
-          <div className="total-asof">balance above zero through age {END_AGE}</div>
-        </div>
-        <div className="total-card">
-          <div className="total-label">Current portfolio</div>
-          <div className="total-value">{fmtUsd(currentBalance)}</div>
-          <div className="total-asof">{selectedIds.size} selected accounts</div>
-        </div>
-        <div className="total-card">
-          <div className="total-label">Median at retirement</div>
-          <div className="total-value">{fmtUsd(retirementPoint?.p50 ?? 0)}</div>
-          <div className="total-asof">age {sanitizedRetirementAge}</div>
-        </div>
-        <div className="total-card">
-          <div className="total-label">Median at age {END_AGE}</div>
-          <div className="total-value">{fmtUsd(finalPoint?.p50 ?? 0)}</div>
-          <div className="total-asof">5th pct {fmtUsd(finalPoint?.p5 ?? 0)}</div>
+        <div className="plan-median">
+          <span>Median at retirement</span>
+          <strong>{money(result.medianAtRetirement)}</strong>
         </div>
       </div>
-
-      <div className="retirement-grid">
-        <section className="retirement-panel" aria-label="Retirement assumptions">
-          <div className="retirement-panel__header">
-            <div className="return-subsection-title">Assumptions</div>
-            <div className="retirement-info">
-              <button
-                type="button"
-                className="retirement-info__button"
-                aria-label="Assumption notes"
-              >
-                <Info size={16} />
-              </button>
-              <div className="retirement-info__bubble" role="tooltip">
-                <p>
-                  Annual contribution starts from positive contribution cash flows in the last 12
-                  imported months for the selected accounts. Projection contributions stop at
-                  retirement age.
-                </p>
-                <p>
-                  Volatility is annual return standard deviation. With a 6% expected return and 12%
-                  volatility, most simulated years land roughly between -6% and 18%, with wider
-                  tails.
-                </p>
-              </div>
-            </div>
-          </div>
-          <div className="retirement-form-grid">
-            <label className="form-group">
-              <span className="form-label">Current age</span>
-              <input
-                className="input"
-                type="number"
-                min={18}
-                max={94}
-                value={currentAge}
-                onChange={(event) => setCurrentAge(event.target.value)}
-              />
-            </label>
-            <label className="form-group">
-              <span className="form-label">Retirement age</span>
-              <input
-                className="input"
-                type="number"
-                min={sanitizedCurrentAge + 1}
-                max={END_AGE}
-                value={retirementAge}
-                onChange={(event) => setRetirementAge(event.target.value)}
-              />
-            </label>
-            <label className="form-group">
-              <span className="form-label">Annual contribution</span>
-              <input
-                className="input"
-                type="number"
-                min={0}
-                step={1000}
-                value={annualContribution}
-                onChange={(event) => setAnnualContribution(event.target.value)}
-              />
-            </label>
-            <label className="form-group">
-              <span className="form-label">Retirement spending</span>
-              <input
-                className="input"
-                type="number"
-                min={0}
-                step={1000}
-                value={annualSpend}
-                onChange={(event) => setAnnualSpend(event.target.value)}
-              />
-            </label>
-            <label className="form-group">
-              <span className="form-label">Expected return %</span>
-              <input
-                className="input"
-                type="number"
-                min={-10}
-                max={20}
-                step={0.1}
-                value={expectedReturnPct}
-                onChange={(event) => setExpectedReturnPct(event.target.value)}
-              />
-            </label>
-            <label className="form-group">
-              <span className="form-label">Volatility %</span>
-              <input
-                className="input"
-                type="number"
-                min={0}
-                max={40}
-                step={0.1}
-                value={volatilityPct}
-                onChange={(event) => setVolatilityPct(event.target.value)}
-              />
-            </label>
-            <label className="form-group">
-              <span className="form-label">Inflation %</span>
-              <input
-                className="input"
-                type="number"
-                min={0}
-                max={12}
-                step={0.1}
-                value={inflationPct}
-                onChange={(event) => setInflationPct(event.target.value)}
-              />
-            </label>
-            <label className="form-group">
-              <span className="form-label">Contribution raise %</span>
-              <input
-                className="input"
-                type="number"
-                min={0}
-                max={20}
-                step={0.1}
-                value={contributionIncreasePct}
-                onChange={(event) => setContributionIncreasePct(event.target.value)}
-              />
-            </label>
-            <label className="form-group">
-              <span className="form-label">Social Security age</span>
-              <input
-                className="input"
-                type="number"
-                min={sanitizedCurrentAge}
-                max={END_AGE}
-                value={socialSecurityAge}
-                onChange={(event) => setSocialSecurityAge(event.target.value)}
-              />
-            </label>
-            <label className="form-group">
-              <span className="form-label">Annual Social Security</span>
-              <input
-                className="input"
-                type="number"
-                min={0}
-                step={1000}
-                value={annualSocialSecurity}
-                onChange={(event) => setAnnualSocialSecurity(event.target.value)}
-              />
-            </label>
-          </div>
-          <div className="retirement-inference">
-            <div>
-              <span>Trailing income</span>
-              <strong>{fmtUsd(inferredIncome)}</strong>
-            </div>
-            <div>
-              <span>Trailing contributions</span>
-              <strong>{fmtUsd(inferredContribution)}</strong>
-            </div>
-            <div>
-              <span>Estimated Social Security</span>
-              <strong>{fmtUsd(inferredSocialSecurity)}</strong>
-            </div>
-          </div>
-        </section>
-
-        <section
-          className="chart-container retirement-chart"
-          aria-label="Retirement projection chart"
-        >
-          <div className="chart-section-header">
-            <div>
-              <div className="chart-title">Portfolio range</div>
-              <div className="chart-subtitle">
-                {TRIAL_COUNT} deterministic trials, shown as 5th, 50th, and 95th percentiles
-                {zoomRange ? `, ages ${zoomRange.left}-${zoomRange.right}` : ''}
-              </div>
-            </div>
-            {zoomRange && (
-              <button
-                type="button"
-                className="btn btn--secondary btn--sm"
-                onClick={() => setZoomRange(null)}
-              >
-                Reset zoom
-              </button>
+      <div className="plan-advice">
+        {result.comparisonAge < result.retirementAge
+          ? 'To retire at ' + result.comparisonAge + ','
+          : result.meetsGoal
+            ? 'At this age, the model supports'
+            : 'To reach your goal at ' + result.comparisonAge + ','}
+        {result.meetsGoal && result.comparisonAge === result.retirementAge ? (
+          <strong> {money(result.affordableMonthly)}/month in spending.</strong>
+        ) : (
+          <>
+            {' '}
+            {extra !== null && extra > 0 && (
+              <>
+                save <strong>{money(extra)} more each month</strong>
+                {cut > 0 && result.affordableMonthly > 0 ? ' or ' : '. '}
+              </>
             )}
-          </div>
-          <ResponsiveContainer width="100%" height={430}>
-            <ComposedChart
-              data={displayedPoints}
-              margin={{ top: 8, right: 24, bottom: 8, left: 8 }}
-              onMouseDown={(event) => beginChartDrag(event?.activeLabel)}
-              onMouseMove={(event) => updateChartDrag(event?.activeLabel)}
-              onMouseUp={finishChartDrag}
-              onMouseLeave={finishChartDrag}
-            >
-              <CartesianGrid strokeDasharray="3 3" stroke={chartTheme.grid} />
-              <XAxis
-                dataKey="age"
-                type="number"
-                domain={['dataMin', 'dataMax']}
-                stroke={chartTheme.axis}
-                tick={{ fontSize: 11 }}
-              />
-              <YAxis stroke={chartTheme.axis} tick={{ fontSize: 11 }} tickFormatter={fmtUsdAxis} />
-              <Tooltip
-                formatter={(value) => fmtUsd(Number(value))}
-                labelFormatter={(age) => `Age ${age}`}
-                contentStyle={chartTheme.tooltipContent}
-                labelStyle={chartTheme.tooltipLabel}
-              />
-              <ReferenceLine
-                x={sanitizedRetirementAge}
-                stroke={chartTheme.zero}
-                label={{ value: 'Retire', fill: 'var(--text-muted)', fontSize: 11 }}
-              />
-              <Area
-                type="monotone"
-                dataKey="p95"
-                name="95th percentile"
-                stroke="var(--series-retirement-high)"
-                fill="var(--series-retirement-band)"
-                fillOpacity={0.16}
-                dot={false}
-              />
-              <Line
-                type="monotone"
-                dataKey="p50"
-                name="Median"
-                stroke="var(--series-retirement-median)"
-                strokeWidth={2}
-                dot={false}
-              />
-              <Line
-                type="monotone"
-                dataKey="p5"
-                name="5th percentile"
-                stroke="var(--series-retirement-low)"
-                strokeWidth={2}
-                dot={false}
-              />
-              {dragLeft !== null && dragRight !== null && dragLeft !== dragRight && (
-                <ReferenceArea
-                  x1={dragLeft}
-                  x2={dragRight}
-                  strokeOpacity={0.3}
-                  fill="var(--series-retirement-band)"
-                  fillOpacity={0.12}
-                />
-              )}
-            </ComposedChart>
-          </ResponsiveContainer>
-        </section>
+            {cut > 0 && result.affordableMonthly > 0 && (
+              <>
+                spend <strong>{money(cut)} less each month</strong>.{' '}
+              </>
+            )}
+            {!result.meetsGoal && result.earliestAge !== null && (
+              <>
+                {' '}
+                Your current plan reaches the goal at <strong>{result.earliestAge}</strong>.
+              </>
+            )}
+            {extra === null && result.affordableMonthly === 0 && 'you need more starting assets.'}
+          </>
+        )}
       </div>
+      <ProjectionChart key={result.assumptions.age} result={result} />
+    </div>
+  );
+}
 
-      <div className="returns-table-wrap">
-        <table className="returns-table retirement-table">
-          <thead>
-            <tr>
-              <th rowSpan={2}>Age</th>
-              <th className="num" rowSpan={2}>
-                Contributions
-              </th>
-              <th className="num" rowSpan={2}>
-                Median gains
-              </th>
-              <th className="num retirement-table__group" colSpan={3}>
-                Projected net worth
-              </th>
-            </tr>
-            <tr>
-              <th className="num">5th percentile</th>
-              <th className="num">Median</th>
-              <th className="num">95th percentile</th>
-            </tr>
-          </thead>
-          <tbody>
-            {projection.points
-              .filter(
-                (point) =>
-                  point.age === sanitizedCurrentAge ||
-                  point.age === sanitizedRetirementAge ||
-                  point.age % 5 === 0 ||
-                  point.age === END_AGE,
-              )
-              .map((point) => (
-                <tr key={point.age}>
+function ProjectionChart({ result }: { result: Result }) {
+  const [start, setStart] = useState<number | null>(null);
+  const [end, setEnd] = useState<number | null>(null);
+  const [zoom, setZoom] = useState<[number, number] | null>(null);
+  const data = result.points
+    .filter((point) => !zoom || (point.age >= zoom[0] && point.age <= zoom[1]))
+    .map((point) => ({ ...point, range: [point.low, point.high] }));
+  function finish() {
+    if (start !== null && end !== null && start !== end)
+      setZoom([Math.min(start, end), Math.max(start, end)]);
+    setStart(null);
+    setEnd(null);
+  }
+  return (
+    <>
+      <section className="plan-chart" aria-label="Projected portfolio">
+        <header>
+          <strong>Portfolio in today’s dollars</strong>
+          {zoom && (
+            <button className="btn btn--secondary btn--sm" onClick={() => setZoom(null)}>
+              Reset zoom
+            </button>
+          )}
+        </header>
+        <p>Median and middle 90% of outcomes · Drag to zoom</p>
+        <ResponsiveContainer width="100%" height={300}>
+          <ComposedChart
+            data={data}
+            margin={{ right: 15, top: 22, left: 0, bottom: 4 }}
+            onMouseDown={(e) => {
+              if (e.activeLabel != null) setStart(Number(e.activeLabel));
+            }}
+            onMouseMove={(e) => {
+              if (start !== null && e.activeLabel != null) setEnd(Number(e.activeLabel));
+            }}
+            onMouseUp={finish}
+            onMouseLeave={finish}
+          >
+            <CartesianGrid vertical={false} stroke="var(--chart-grid)" strokeDasharray="3 3" />
+            <XAxis
+              dataKey="age"
+              type="number"
+              domain={['dataMin', 'dataMax']}
+              allowDecimals={false}
+              fontSize={11}
+              stroke="var(--chart-axis)"
+              tickLine={false}
+            />
+            <YAxis
+              tickFormatter={formatCurrencyCompact}
+              fontSize={11}
+              stroke="var(--chart-axis)"
+              axisLine={false}
+              tickLine={false}
+              width="auto"
+            />
+            <Tooltip
+              contentStyle={{ background: 'var(--bg-elevated)', borderColor: 'var(--hairline)' }}
+              labelFormatter={(age) => 'Age ' + age}
+              formatter={(value) =>
+                Array.isArray(value)
+                  ? value.map(Number).map(money).join(' – ')
+                  : money(Number(value))
+              }
+            />
+            <Area
+              dataKey="range"
+              name="Middle 90%"
+              stroke="none"
+              fill="var(--series-retirement-band)"
+              fillOpacity={0.22}
+              isAnimationActive={false}
+            />
+            <Line
+              dataKey="median"
+              name="Median"
+              strokeWidth={2.5}
+              dot={false}
+              stroke="var(--series-retirement-median)"
+              isAnimationActive={false}
+            />
+            <ReferenceLine
+              x={result.retirementAge}
+              stroke="var(--chart-axis)"
+              strokeDasharray="4 3"
+              label={{
+                value: 'Retire',
+                position: 'insideTopRight',
+                fill: 'var(--text-secondary)',
+                fontSize: 12,
+              }}
+            />
+            {start !== null && end !== null && (
+              <ReferenceArea x1={start} x2={end} fill="var(--chart-selection)" />
+            )}
+          </ComposedChart>
+        </ResponsiveContainer>
+      </section>
+      <details>
+        <summary>Year-by-year projections</summary>
+        <div className="returns-table-wrap">
+          <table className="returns-table">
+            <thead>
+              <tr>
+                <th>Age</th>
+                <th className="num">5th percentile</th>
+                <th className="num">Median</th>
+                <th className="num">95th percentile</th>
+              </tr>
+            </thead>
+            <tbody>
+              {result.points.map((row) => (
+                <tr key={row.age}>
                   <td>
-                    <div className="return-account">Age {point.age}</div>
-                    <div className="return-meta">{point.year}</div>
+                    {row.age}
+                    {row.age === result.retirementAge ? ' · Retire' : ''}
                   </td>
-                  <td className="num">{fmtUsd(point.cumulativeContributions)}</td>
-                  <td className="num">{fmtUsd(point.medianGains)}</td>
-                  <td className="num">{fmtUsd(point.p5)}</td>
-                  <td className="num return-rate">{fmtUsd(point.p50)}</td>
-                  <td className="num">{fmtUsd(point.p95)}</td>
+                  <td className="num">{money(row.low)}</td>
+                  <td className="num">{money(row.median)}</td>
+                  <td className="num">{money(row.high)}</td>
                 </tr>
               ))}
-          </tbody>
-        </table>
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </>
+  );
+}
+
+function PlannerView({
+  plan,
+  history,
+  update,
+}: {
+  plan: Planner;
+  history: RetirementHistory;
+  update: (plan: Planner) => void;
+}) {
+  const [name, setName] = useState('');
+  const [ageInput, setAgeInput] = useState('');
+  const current = plan.current;
+  const set = (values: Partial<Scenario>) =>
+    update({ ...plan, current: { ...current, ...values } });
+  const age = plan.birthYear === null ? null : history.year - plan.birthYear;
+  const portfolio = portfolioFor(history.accounts, current.accountIds);
+  const savings = current.savings ?? history.monthlySavings;
+  const spending = current.spending ?? history.monthlySpending;
+  const targetAge = Math.max(age ?? 18, current.targetAge);
+  const rangeMax = (value: number | null, baseline: number | null) =>
+    Math.ceil(Math.max(10000, (baseline ?? 0) * 2, value ?? 0) / 1000) * 1000;
+  const amountHint = (baseline: number | null, custom: number | null) =>
+    baseline === null
+      ? 'Enter your own estimate'
+      : (custom === null ? 'From history · ' : 'History · ') + money(baseline) + '/month';
+  const setAge = (n: number) => update({ ...plan, birthYear: history.year - n });
+  const hasAge = age !== null && age >= 18 && age <= 95;
+  const noBalance = portfolio.priced === 0 || portfolio.total < 0;
+  return (
+    <>
+      <div className="plan-history">
+        <div>
+          <span>Starting portfolio</span>
+          <strong>{portfolio.priced ? money(portfolio.total) : '—'}</strong>
+          <small>
+            {portfolio.priced} of {portfolio.selected.length} accounts with balances
+          </small>
+        </div>
+        <div>
+          <span>Monthly savings</span>
+          <strong>{history.monthlySavings === null ? '—' : money(history.monthlySavings)}</strong>
+          <small>From household activity</small>
+        </div>
+        <div>
+          <span>Monthly spending</span>
+          <strong>{history.monthlySpending === null ? '—' : money(history.monthlySpending)}</strong>
+          <small>{history.months} of 12 months with records</small>
+        </div>
       </div>
+      <div className="plan-coverage">
+        <DataCompleteness
+          label="Household activity"
+          startDate={history.startDate}
+          endDate={history.endDate}
+        />
+        <DataCompleteness
+          label="Portfolio balances"
+          mode="balances"
+          accountIds={portfolio.selected.map((a) => a.id)}
+        />
+      </div>
+      {history.months < 12 && (
+        <p className="plan-warning">
+          Only {history.months} of the last 12 completed months have records. Check your imports or
+          enter monthly estimates.
+        </p>
+      )}
+      {history.retained < 0 && (
+        <p className="plan-warning">
+          Recorded savings were negative. Enter a sustainable monthly amount, including zero, to
+          model future savings.
+        </p>
+      )}
+      {!hasAge ? (
+        <form
+          className="plan-onboarding glass-card"
+          onSubmit={(e) => {
+            e.preventDefault();
+            setAge(Number(ageInput));
+          }}
+        >
+          <h2>When could you retire?</h2>
+          <p>Start with your age. You can adjust the estimates from your history at any time.</p>
+          <label>
+            Current age
+            <input
+              className="input"
+              type="number"
+              min="18"
+              max="95"
+              required
+              value={ageInput}
+              onChange={(e) => setAgeInput(e.target.value)}
+            />
+          </label>
+          <button className="btn btn--primary">Show my plan</button>
+        </form>
+      ) : (
+        <>
+          <div className="plan-toolbar">
+            <div className="segmented-control" role="group" aria-label="Planning question">
+              {(['earliest', 'target'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  className={current.mode === mode ? 'active' : ''}
+                  aria-pressed={current.mode === mode}
+                  onClick={() => set({ mode })}
+                >
+                  {mode === 'earliest' ? 'When can I retire?' : 'Test an age'}
+                </button>
+              ))}
+            </div>
+            <button
+              className="btn btn--ghost btn--sm"
+              onClick={() => set({ savings: null, spending: null })}
+            >
+              <RotateCcw size={14} />
+              Use actual savings and spending
+            </button>
+          </div>
+          <div className="plan-grid">
+            <section className="plan-controls glass-card">
+              <h2>What if…</h2>
+              {current.mode === 'target' && (
+                <Slider
+                  age
+                  label="Retire at age"
+                  value={targetAge}
+                  min={age}
+                  max={95}
+                  change={(targetAge) => set({ targetAge })}
+                />
+              )}
+              <Slider
+                label="Save per month ($)"
+                value={savings}
+                max={rangeMax(savings, history.monthlySavings)}
+                change={(savings) => set({ savings })}
+                hint={amountHint(history.monthlySavings, current.savings)}
+              />
+              <Slider
+                label="Spend per month in retirement ($)"
+                value={spending}
+                max={rangeMax(spending, history.monthlySpending)}
+                min={1}
+                change={(spending) => set({ spending })}
+                hint={amountHint(history.monthlySpending, current.spending)}
+              />
+              <details open={noBalance || undefined}>
+                <summary>Portfolio accounts · {portfolio.selected.length}</summary>
+                <p>
+                  Choose the cash and investments available for retirement. Spending and saving use
+                  all active household accounts.
+                </p>
+                <button
+                  className="btn btn--ghost btn--sm"
+                  onClick={() => set({ accountIds: null })}
+                >
+                  Include all
+                </button>
+                {history.accounts.map((a) => (
+                  <label className="plan-account" key={a.id}>
+                    <input
+                      type="checkbox"
+                      checked={portfolio.selected.includes(a)}
+                      onChange={(event) => {
+                        const ids = new Set(portfolio.selected.map((item) => item.id));
+                        if (event.target.checked) ids.add(a.id);
+                        else ids.delete(a.id);
+                        set({ accountIds: [...ids] });
+                      }}
+                    />
+                    <span>
+                      {a.name}
+                      <small>{[a.institution, a.asOf].filter(Boolean).join(' · ')}</small>
+                    </span>
+                    {a.balanceCents === null ? 'No balance' : money(a.balanceCents / 100)}
+                  </label>
+                ))}
+              </details>
+              <details>
+                <summary>Advanced assumptions</summary>
+                <NumberField label="Current age" min={18} max={95} value={age} change={setAge} />
+                {(
+                  [
+                    ['confidence', 'Target success (%)', 50, 99, 1],
+                    ['expectedReturn', 'Annual return (%)', -10, 20, 0.1],
+                    ['volatility', 'Volatility (%)', 0, 40, 0.1],
+                    ['inflation', 'Inflation (%)', 0, 12, 0.1],
+                    ['raise', 'Annual savings increase (%)', -10, 20, 0.1],
+                    ['benefit', 'Monthly Social Security ($)', 0, 10000000, 1],
+                    ['benefitAge', 'Benefits start at age', 18, 95, 1],
+                  ] as const
+                ).map(([field, label, min, max, step]) => (
+                  <NumberField
+                    key={field}
+                    label={label}
+                    min={min}
+                    max={max}
+                    step={step}
+                    value={current[field]}
+                    change={(value) => set({ [field]: value })}
+                  />
+                ))}
+                <p>
+                  Returns and increases are before inflation. Benefits are in today’s dollars. Set
+                  them to zero to leave them out.
+                </p>
+              </details>
+            </section>
+            <section className="plan-output glass-card">
+              {noBalance ? (
+                <p>
+                  Select an account with an imported balance and a nonnegative portfolio.{' '}
+                  <Link to="/import">Import statements</Link>
+                </p>
+              ) : savings === null || spending === null ? (
+                <p>Enter monthly savings and retirement spending to see a projection.</p>
+              ) : (
+                <Projection
+                  input={{
+                    ...current,
+                    age,
+                    targetAge,
+                    portfolio: portfolio.total,
+                    savings,
+                    spending,
+                  }}
+                />
+              )}
+            </section>
+          </div>
+          <details className="plan-explanation">
+            <summary>How we calculated this</summary>
+            <p>
+              We average household cash retained plus net investment contributions and household
+              spending over {history.months} recorded months from {history.startDate} to{' '}
+              {history.endDate}. Months with no records are omitted. Transfers across missing
+              accounts can distort savings. <Link to="/">Review Analytics</Link>
+            </p>
+            <p>
+              The portfolio uses each selected account’s most recent balance. Missing balances,
+              debts and nonfinancial assets are excluded.{' '}
+              <Link to="/net-worth">Check balances</Link>
+            </p>
+            <p>
+              We test every retirement age from {age} to 95 against the same 1,000 simulated return
+              paths. The first age that covers spending through age 95 in at least{' '}
+              {current.confidence}% of paths meets your goal. If none qualify the chart uses age{' '}
+              {targetAge}.
+            </p>
+            <p>
+              Contributions occur at year end until retirement. Each retirement year starts with a
+              withdrawal for spending after benefits. Age 96 shows the balance after the final year.
+              Returns are sampled independently from a normal distribution and adjusted for
+              inflation. Taxes, fees and withdrawal restrictions are not modeled separately. Results
+              illustrate assumptions and cannot guarantee an outcome.
+            </p>
+          </details>
+          <section className="plan-scenarios glass-card">
+            <h2>Saved scenarios</h2>
+            <p>
+              Save these monthly amounts, accounts and assumptions. Your age and imported balances
+              stay current.
+            </p>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!name.trim() || savings === null || spending === null) return;
+                update({
+                  ...plan,
+                  scenarios: [
+                    ...plan.scenarios,
+                    {
+                      name: name.trim(),
+                      id: crypto.randomUUID(),
+                      settings: {
+                        ...current,
+                        accountIds: portfolio.selected.map((a) => a.id),
+                        savings,
+                        spending,
+                        targetAge,
+                      },
+                    },
+                  ],
+                });
+                setName('');
+              }}
+            >
+              <input
+                className="input input--sm"
+                placeholder="Scenario name"
+                aria-label="Scenario name"
+                maxLength={80}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+              <button
+                className="btn btn--secondary btn--sm"
+                disabled={
+                  noBalance ||
+                  savings === null ||
+                  spending === null ||
+                  !name.trim() ||
+                  plan.scenarios.length >= 50
+                }
+              >
+                <Bookmark size={14} />
+                Save scenario
+              </button>
+            </form>
+            {plan.scenarios.map((row) => (
+              <div key={row.id}>
+                <strong>{row.name}</strong>
+                <span>
+                  {row.settings.mode === 'target'
+                    ? 'Age ' + row.settings.targetAge
+                    : 'Earliest age'}{' '}
+                  · Save {money(row.settings.savings!)}, spend {money(row.settings.spending!)}/month
+                </span>
+                <button className="btn btn--secondary btn--sm" onClick={() => set(row.settings)}>
+                  Load
+                </button>
+                <button
+                  className="btn btn--ghost btn--sm"
+                  onClick={() => {
+                    if (window.confirm('Delete this saved scenario?'))
+                      update({ ...plan, scenarios: plan.scenarios.filter((s) => s.id !== row.id) });
+                  }}
+                >
+                  Delete
+                </button>
+              </div>
+            ))}
+          </section>
+        </>
+      )}
+    </>
+  );
+}
+
+export function RetirementPage() {
+  const { plan, error, pending, update, retry } = useRetirementPlan();
+  const history = useQuery(trpc.reports.retirementHistory.queryOptions());
+  return (
+    <div className="page page-retirement">
+      <header className="page__header report-page__header">
+        <h1 className="page__title">Retirement</h1>
+        {plan && !error && (
+          <small role="status">{pending ? 'Saving…' : 'Plan saved locally'}</small>
+        )}
+      </header>
+      {error && (
+        <p role="alert">
+          {error}{' '}
+          <button
+            className="btn btn--secondary"
+            onClick={() => (plan ? retry() : window.location.reload())}
+          >
+            Retry
+          </button>
+        </p>
+      )}
+      {history.error ? (
+        <p role="alert">
+          Unable to read retirement history.{' '}
+          <button onClick={() => void history.refetch()}>Retry</button>
+        </p>
+      ) : history.data && plan ? (
+        <PlannerView history={history.data} plan={plan} update={update} />
+      ) : (
+        !error && <p role="status">Loading plan…</p>
+      )}
     </div>
   );
 }

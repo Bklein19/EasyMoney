@@ -247,8 +247,7 @@ function ImportPreviewContent({
       queryClient.invalidateQueries({ queryKey: trpc.transactions.list.queryKey() }),
       queryClient.invalidateQueries({ queryKey: ['app', 'transactions', 'infinite'] }),
       queryClient.invalidateQueries({ queryKey: trpc.netWorth.report.queryKey() }),
-      queryClient.invalidateQueries({ queryKey: trpc.reports.netWorth.queryKey() }),
-      queryClient.invalidateQueries({ queryKey: trpc.reports.savingsRate.queryKey() }),
+      queryClient.invalidateQueries({ queryKey: trpc.reports.pathKey() }),
     ]);
   };
 

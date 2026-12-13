@@ -840,6 +840,11 @@ const ORDER_BY: Partial<Record<TableName, string>> = {
 
 export function initDatabase() {
   db.exec(`
+    CREATE TABLE IF NOT EXISTS retirementPlans (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      payloadJson TEXT NOT NULL,
+      revision INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS budgetPlans (
       id INTEGER PRIMARY KEY CHECK (id = 1),
       payloadJson TEXT NOT NULL,

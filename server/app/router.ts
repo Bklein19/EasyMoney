@@ -1,3 +1,5 @@
+import { getPlanner, savePlanner, savePlannerSchema, retirementHistory } from './retirement';
+import { projectionSchema, projectRetirement } from './retirementProjection';
 import { initTRPC } from '@trpc/server';
 import { databaseBackupStatus } from '../database.ts';
 import { createBackup, inspectBackup, listBackups, restoreBackup } from './backups.ts';
@@ -798,6 +800,14 @@ export const appRouter = t.router({
   }),
 
   reports: t.router({
+    retirementHistory: t.procedure.query(() => retirementHistory()),
+    retirementPlan: t.procedure.query(() => getPlanner()),
+    saveRetirementPlan: t.procedure
+      .input(savePlannerSchema)
+      .mutation(({ input }) => savePlanner(input)),
+    projection: t.procedure
+      .input(projectionSchema)
+      .query(({ input }) => ({ ...projectRetirement(input), assumptions: input })),
     netWorth: t.procedure.query(() => getInvestmentNetWorthReport()),
     savingsRate: t.procedure.query(() => getSavingsRateReport()),
   }),

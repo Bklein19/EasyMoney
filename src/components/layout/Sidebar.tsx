@@ -47,7 +47,7 @@ import './Sidebar.css';
 import './SidebarTitleMotion.css';
 import { sidebarTitleMotion } from './sidebarTitleMotion';
 
-const REPORT_ROUTES = new Set(['/net-worth', '/retirement']);
+const REPORT_ROUTES = new Set(['/net-worth']);
 const SIDEBAR_WIDTH_KEY = 'easymoney:sidebar-width';
 const SIDEBAR_MIN_WIDTH = 168;
 const SIDEBAR_MAX_WIDTH = 520;

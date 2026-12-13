@@ -8,11 +8,13 @@ export default function DataCompleteness({
   accountIds,
   startDate,
   endDate,
+  label = 'Data coverage',
   mode = 'activity',
 }: {
   accountIds?: number[];
   startDate?: string | null;
   endDate?: string | null;
+  label?: string;
   mode?: 'activity' | 'balances' | 'both';
 }) {
   const query = useQuery(
@@ -55,7 +57,7 @@ export default function DataCompleteness({
     <details className="data-completeness">
       <summary>
         <Icon size={15} aria-hidden="true" />
-        <strong>Data coverage</strong>
+        <strong>{label}</strong>
         <span>
           {future
             ? 'Future dates'
