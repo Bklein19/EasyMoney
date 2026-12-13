@@ -4318,7 +4318,7 @@ test('trpc budgeting report computes period actuals and variance on the backend'
   expect(report.summary).toMatchObject({
     income: 1000,
     expenses: 126,
-    budgetRemaining: 874,
+    budgetRemaining: -26,
     unplannedCount: 0,
     overCount: 1,
   });
@@ -10260,4 +10260,54 @@ test('merchant inbox counts and filters the full search before paginating decisi
   expect(
     (await caller.categories.merchantQueue({ filter: 'uncategorized', search: 'split' })).counts,
   ).toMatchObject({ all: 1, uncategorized: 0, conflict: 1 });
+});
+
+test('budget spending without income stays unplanned until an explicit target and links to the same transactions', async () => {
+  const accountId = Number(insertRow('accounts', { name: 'Budget tests', type: 'checking' }));
+  for (const [ledgerTransactionId, amountCents, transactionKind] of [
+    ['meal', -2001, 'activity'],
+    ['snack', -299, 'activity'],
+    ['transfer', -1000, 'internal_transfer'],
+  ] as const) {
+    insertRow('ledgerTransactions', {
+      accountId,
+      ledgerTransactionId,
+      date: '2031-01-14',
+      description: ledgerTransactionId,
+      transactionKind,
+      amountCents,
+    });
+  }
+  const categoryId = Number(insertRow('categories', { name: 'Test meals', type: 'expense' }));
+  upsertTransactionAnnotation('meal', { categoryId });
+  const month = '2031-01';
+  const empty = await caller.budgets.report({ month });
+  expect(empty.summary).toMatchObject({
+    income: 0,
+    expenses: 23,
+    budgetRemaining: null,
+    unplannedCount: 2,
+  });
+  expect(empty.pace?.status).toBe('unset');
+  const planning = {
+    globalBudgets: {},
+    dreamBudget: { globalBudget: 0, categoryPercents: {} },
+    periodTargets: { 'month:2031-01': { [categoryId]: 20 } },
+  };
+  const planned = await caller.budgets.report({ month, planning });
+  expect(planned.summary).toMatchObject({ overCount: 1, unplannedCount: 1, budgetRemaining: -3 });
+  expect(planned.rows.find((r) => r.category.id === categoryId)).toMatchObject({
+    status: 'over',
+    variance: 0.01,
+  });
+  const tx = await caller.transactions.list({
+    flowType: 'expense',
+    startDate: '2031-01-01',
+    endDate: '2031-01-31',
+    categoryId,
+  });
+  expect(tx.transactions.map((t) => t.ledgerTransactionId)).toEqual(['meal']);
+  expect(
+    (await caller.budgets.report({ month: '2031-02', planning })).summary.budgetRemaining,
+  ).toBeNull();
 });

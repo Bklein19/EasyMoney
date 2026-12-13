@@ -6,6 +6,10 @@ export const budgetTemplateSchema = z.object({
   categoryPercents: z.record(z.string(), z.number().finite().nonnegative()),
 });
 export const budgetPlansSchema = z.object({
+  // A period override is a snapshot. Removing it restores inherited monthly targets.
+  periodTargets: z
+    .record(z.string().max(100), z.record(z.string(), z.number().finite().nonnegative()))
+    .optional(),
   globalBudgets: z.record(z.string().max(100), z.number().finite().nonnegative()),
   dreamBudget: budgetTemplateSchema,
   savedBudgets: z

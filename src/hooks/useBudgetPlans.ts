@@ -21,12 +21,15 @@ export function readLegacyBudgetPlans(): BudgetPlans {
   };
 }
 
+// Read a reopened plan only after edits from the previous visit have been persisted.
+let writes = Promise.resolve();
 export function useLoadBudgetPlans() {
   const [data, setData] = useState<Awaited<ReturnType<typeof trpcClient.budgets.plans.query>>>();
   const [error, setError] = useState('');
   useEffect(() => {
     let active = true;
     void (async () => {
+      await writes;
       const current = await trpcClient.budgets.plans.query();
       const result = current.revision
         ? current
@@ -44,7 +47,6 @@ export function useLoadBudgetPlans() {
 
 export function useSaveBudgetPlans(plans: BudgetPlans, initialRevision: number) {
   const revision = useRef(initialRevision);
-  const queue = useRef(Promise.resolve());
   const saved = useRef(JSON.stringify(plans));
   const enqueued = useRef(saved.current);
   const failed = useRef(false);
@@ -56,7 +58,7 @@ export function useSaveBudgetPlans(plans: BudgetPlans, initialRevision: number) 
     if (serialized === enqueued.current && attempt === 0) return;
     enqueued.current = serialized;
     // Serialize writes so rapid edits cannot arrive at the server out of order.
-    queue.current = queue.current.then(async () => {
+    writes = writes.then(async () => {
       if (failed.current) return;
       setPending((value) => value + 1);
       try {

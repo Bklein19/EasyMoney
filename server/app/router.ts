@@ -432,12 +432,17 @@ export const appRouter = t.router({
       .input(
         z
           .object({
-            startDate: z.string().nullish(),
-            endDate: z.string().nullish(),
-            month: z.string().nullish(),
-            globalBudget: z.number().nullish(),
-            categoryPercents: z.record(z.string(), z.number()).nullish(),
-            periodScale: z.number().nullish(),
+            startDate: z.iso.date().nullish(),
+            endDate: z.iso.date().nullish(),
+            month: z
+              .string()
+              .regex(/^\d{4}-(0[1-9]|1[0-2])$/)
+              .nullish(),
+            globalBudget: z.number().nonnegative().nullish(),
+            categoryPercents: z.record(z.string(), z.number().nonnegative()).nullish(),
+            periodScale: z.number().positive().nullish(),
+            planning: budgetPlansSchema.omit({ savedBudgets: true }).optional(),
+            period: z.enum(['month', 'year', 'custom']).optional(),
           })
           .optional(),
       )

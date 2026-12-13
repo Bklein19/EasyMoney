@@ -54,3 +54,14 @@ test('over-budget dollar allocations retain their full percentage after saving',
   saveBudgetPlans({ plans: updated, revision: initial.revision });
   expect(getBudgetPlans().plans.dreamBudget).toEqual(updated.dreamBudget);
 });
+
+test('monthly and longer period edits persist separately from default and saved templates', () => {
+  const { revision } = migrateBudgetPlans(plans);
+  const edits = {
+    ...plans,
+    periodTargets: { 'month:2026-01': { '1': 403.24 }, 'year:2026': { '1': 5000 } },
+  };
+  saveBudgetPlans({ plans: edits, revision });
+  initDatabase();
+  expect(getBudgetPlans().plans).toEqual(edits);
+});

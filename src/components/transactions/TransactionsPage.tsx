@@ -2,7 +2,7 @@ import DataCompleteness from '../shared/DataCompleteness';
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, SetStateAction } from 'react';
 import Modal from '../shared/Modal';
-import { Link, useNavigate } from 'react-router';
+import { Link, useNavigate, useSearchParams } from 'react-router';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { ArrowDown, ArrowUp, Tags, X } from 'lucide-react';
 import { useTransactions } from '../../hooks/useTransactions';
@@ -71,7 +71,22 @@ interface TransactionTotals {
 export default function TransactionsPage() {
   const [inspectedId, setInspectedId] = useState<string | null>(null);
   const navigate = useNavigate();
-  const [filters, setFilters] = useState<TransactionFilterState>({});
+  const [params] = useSearchParams();
+  const [filters, setFilters] = useState<TransactionFilterState>(() => {
+    if (params.get('flowType') !== 'expense') return {};
+    const startDate = params.get('startDate'),
+      endDate = params.get('endDate');
+    const categoryId = params.get('categoryId') ?? undefined;
+    if (
+      !startDate ||
+      !endDate ||
+      startDate > endDate ||
+      ![startDate, endDate].every((s) => /^\d{4}-\d{2}-\d{2}$/.test(s)) ||
+      (categoryId && !/^(uncategorized|\d+)$/.test(categoryId))
+    )
+      return {};
+    return { startDate, endDate, categoryId, flowType: 'expense' };
+  });
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkCategory, setBulkCategory] = useState('');
   const [bulkError, setBulkError] = useState('');
