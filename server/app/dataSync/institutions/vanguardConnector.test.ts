@@ -13,6 +13,7 @@ import {
   matchesVanguardAccount,
   missingVanguardMonthlyStatementDates,
   planVanguardProfiles,
+  reportVanguardProgress,
   routeVanguardArtifacts,
   selectVanguardProfiles,
   vanguardConnector,
@@ -361,9 +362,35 @@ test('Vanguard connector selects one profile, translates progress, and routes ar
     data: {
       phase: 'authentication',
       state: 'waiting',
+      step: 'authentication',
+      status: 'waiting',
       profileId: 'current',
       elapsedMs: 125,
       cachedAuthentication: false,
     },
   });
+});
+
+test('Vanguard reports the account discovery stage separately from authentication to the development runner', () => {
+  const events: Array<Omit<SyncEvent, 'runId' | 'timestamp'>> = [];
+  for (const state of ['start', 'complete', 'error'] as const) {
+    reportVanguardProgress(
+      {
+        report: (event) => {
+          events.push(event);
+        },
+      },
+      {
+        phase: 'discovery',
+        state,
+        message: 'Discovering Vanguard accounts',
+        timestamp: '2026-12-13T00:00:00.000Z',
+      },
+    );
+  }
+  expect(events.map((e) => [e.data?.step, e.data?.status])).toEqual([
+    ['account-discovery', 'started'],
+    ['account-discovery', 'completed'],
+    ['account-discovery', 'failed'],
+  ]);
 });

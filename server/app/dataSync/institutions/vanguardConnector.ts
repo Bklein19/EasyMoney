@@ -273,6 +273,10 @@ export function reportVanguardProgress(
     data: {
       phase: event.phase,
       state: event.state,
+      step: event.phase === 'discovery' ? 'account-discovery' : event.phase,
+      status: { start: 'started', complete: 'completed', waiting: 'waiting', error: 'failed' }[
+        event.state
+      ],
       ...(event.profileId ? { profileId: event.profileId } : {}),
       ...(event.elapsedMs === undefined ? {} : { elapsedMs: event.elapsedMs }),
       ...(event.data ?? {}),

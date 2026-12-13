@@ -141,7 +141,15 @@ Useful parser filenames:
 
 Notes:
 - The registered connector downloads parser-validated activity CSVs and
-  statement PDFs.
+  statement PDFs. In December 2026 the download center moved under
+  `/usa/ofu-open-fin-exchange-webapp/`. Its old welcome route redirects,
+  but its old accounts endpoint can return an HTML error with status 200.
+  Resolve the welcome page, accounts GET and activity POST against the same
+  base. Preserve the separate statement API routes.
+- A live production connector retry in a manually authenticated session
+  validated both activity and statement files using browser-hosted HTTP.
+  A fresh browser still required sign-in. The app's Catch up action is a
+  separate verification step.
 - Manual import also recognizes `customActivityReport.pdf` and transaction
   history PDFs with Vanguard content.
 - Download activity for transaction detail and statements for balances.

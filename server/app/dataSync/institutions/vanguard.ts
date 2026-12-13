@@ -21,11 +21,12 @@ import {
 
 const LOGIN_URL = 'https://investor.vanguard.com/my-account/log-on';
 const STATEMENTS_URL = 'https://statements.web.vanguard.com/';
-const ACCOUNTS_API_URL = 'https://personal1.vanguard.com/ofu-open-fin-exchange-webapp/ofu-accounts';
-const ACTIVITY_API_URL =
-  'https://personal1.vanguard.com/ofu-open-fin-exchange-webapp/ofu-accounts-transactions';
-const ACTIVITY_REFERER_URL =
-  'https://personal1.vanguard.com/ofu-open-fin-exchange-webapp/ofx-welcome';
+// The legacy welcome route redirects, but its sibling API routes return HTML.
+// Keep the browser entry point and both requests on the same application base.
+const DOWNLOAD_CENTER = 'https://personal1.vanguard.com/usa/ofu-open-fin-exchange-webapp/';
+const ACCOUNTS_API_URL = new URL('ofu-accounts', DOWNLOAD_CENTER).href;
+const ACTIVITY_API_URL = new URL('ofu-accounts-transactions', DOWNLOAD_CENTER).href;
+const ACTIVITY_REFERER_URL = new URL('ofx-welcome', DOWNLOAD_CENTER).href;
 const STATEMENTS_API_URL =
   'https://personal1.vanguard.com/usa/api/lah-statements-consumer/statements/consumer';
 const STATEMENT_PDF_API_URL =
@@ -216,8 +217,13 @@ export async function isVanguardAuthenticatedPage(page: Page): Promise<boolean> 
   const authenticationFields = (await page.locator(AUTHENTICATION_FIELD_SELECTOR).count()) > 0;
   if (authenticationFields) return false;
   const url = new URL(page.url());
+  if (
+    url.protocol !== 'https:' ||
+    !isVanguardHost(url.hostname) ||
+    isVanguardLoginUrl(url.toString())
+  )
+    return false;
   if (isVanguardAuthenticatedPath(url.pathname)) return true;
-  if (!isVanguardHost(url.hostname) || isVanguardLoginUrl(url.toString())) return false;
   return (await page.getByRole('link', { name: /^Log off$/i }).count()) > 0;
 }
 
@@ -273,9 +279,10 @@ export async function waitUntilVanguardAuthenticated(page: Page, timeoutMs: numb
         document.querySelectorAll('input[type="password"], input[autocomplete="username"]'),
       ).some(isVisible);
       if (hasAuthenticationFields) return false;
+      if (location.protocol !== 'https:' || !/(?:^|\.)vanguard\.com$/i.test(location.hostname))
+        return false;
+      if (/^(?:login|log[-_]?on)\.vanguard\.com$/i.test(location.hostname)) return false;
       if (new RegExp(authenticatedPathPattern, 'i').test(location.pathname)) return true;
-      if (!/(?:^|\.)vanguard\.com$/i.test(location.hostname)) return false;
-      if (/^(?:login|logon)\.vanguard\.com$/i.test(location.hostname)) return false;
       return Array.from(document.querySelectorAll('a')).some(
         (link) => /^Log off$/i.test(link.textContent?.trim() ?? '') && isVisible(link),
       );
@@ -1032,6 +1039,45 @@ async function saveVanguardActivityArtifact(
   }
 }
 
+// Sign-in handoffs can be served as a successful HTML response with a
+// refresh or a form. Inspect only markup, never execute or follow it.
+function isVanguardSignInHtml(html: string, baseUrl: string): boolean {
+  const loginTarget = (path: string | null) => {
+    const url = path && URL.parse(path, baseUrl);
+    return (
+      !!url &&
+      url.protocol === 'https:' &&
+      isVanguardHost(url.hostname) &&
+      isVanguardLoginUrl(url.href)
+    );
+  };
+  let signIn = false;
+  new HTMLRewriter()
+    .on('input', {
+      element(input) {
+        signIn ||=
+          input.getAttribute('type')?.toLowerCase() === 'password' ||
+          /(?:^|\s)username(?:\s|$)/i.test(input.getAttribute('autocomplete') ?? '');
+      },
+    })
+    .on('form[action]', {
+      element(form) {
+        signIn ||= loginTarget(form.getAttribute('action'));
+      },
+    })
+    .on('meta[http-equiv]', {
+      element(meta) {
+        if (meta.getAttribute('http-equiv')?.toLowerCase() !== 'refresh') return;
+        const path = meta
+          .getAttribute('content')
+          ?.match(/^\s*\d+\s*;\s*url\s*=\s*["']?([^"']+)/i)?.[1];
+        signIn ||= loginTarget(path ?? null);
+      },
+    })
+    .transform(html);
+  return signIn;
+}
+
 async function fetchVanguardDiscoveryJson(
   page: Page,
   resource: 'account' | 'statement',
@@ -1062,9 +1108,7 @@ async function fetchVanguardDiscoveryJson(
       throw new Error(`${label} returned an unexpected content type instead of JSON`);
     }
     const html = vanguardApiResponseBody(response).toString('utf8');
-    if (
-      /<input\b[^>]*\s(?:type\s*=\s*["']?password\b|autocomplete\s*=\s*["']?username\b)/i.test(html)
-    ) {
+    if (isVanguardSignInHtml(html, response.url)) {
       throw new Error(AUTHENTICATION_REQUIRED);
     }
   }
@@ -1417,6 +1461,14 @@ async function runProfile(
     waitUntilAuthenticated: waitUntilVanguardAuthenticated,
     onProgress: (message) => {
       if (
+        /^Authentication browser delivered: headed=(?:true|false) nativeWindow=(?:true|false) windowState=(?:normal|minimized|maximized|fullscreen) onScreen=(?:true|false) activation=(?:macos-requested|not-required)$/.test(
+          message,
+        )
+      ) {
+        progress('authentication', 'authentication', 'waiting', message);
+        return;
+      }
+      if (
         !authenticationWaiting &&
         /waiting|authentication required|needs attention/i.test(message)
       ) {
@@ -1435,7 +1487,9 @@ async function runProfile(
     },
   });
   if (result.status === 'login-required') {
-    throw new Error(`Vanguard ${profile.id}: interactive login is required`);
+    throw new Error(
+      `Vanguard ${profile.id}: authentication required. Sign in to Vanguard to continue.`,
+    );
   }
   if (result.status !== 'complete') {
     throw new Error(`Vanguard ${profile.id}: ${result.message ?? 'sync failed'}`);

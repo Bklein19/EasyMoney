@@ -67,7 +67,7 @@ test('Vanguard authentication requires a signed-in portfolio route', () => {
 
 test('Vanguard authentication recognizes the signed-in download center', async () => {
   const page = {
-    url: () => 'https://personal1.vanguard.com/ofu-open-fin-exchange-webapp/ofx-welcome',
+    url: () => 'https://personal1.vanguard.com/usa/ofu-open-fin-exchange-webapp/ofx-welcome',
     locator: () => ({ count: async () => 0 }),
     getByRole: () => ({ count: async () => 1 }),
   } as unknown as Page;
@@ -87,7 +87,7 @@ test('Vanguard API redirects to login require interactive authentication', () =>
     vanguardApiResponseRequiresAuthentication(
       response(
         302,
-        'https://personal1.vanguard.com/ofu-open-fin-exchange-webapp/ofu-accounts',
+        'https://personal1.vanguard.com/usa/ofu-open-fin-exchange-webapp/ofu-accounts',
         'https://logon.vanguard.com/logon',
       ),
     ),
@@ -96,25 +96,25 @@ test('Vanguard API redirects to login require interactive authentication', () =>
     vanguardApiResponseRequiresAuthentication(
       response(
         302,
-        'https://personal1.vanguard.com/ofu-open-fin-exchange-webapp/ofu-accounts',
+        'https://personal1.vanguard.com/usa/ofu-open-fin-exchange-webapp/ofu-accounts',
         'https://investor.vanguard.com/my-account/log-on',
       ),
     ),
   ).toBe(true);
   expect(
     vanguardApiResponseRequiresAuthentication(
-      response(302, 'https://personal1.vanguard.com/ofu-open-fin-exchange-webapp/ofu-accounts'),
+      response(302, 'https://personal1.vanguard.com/usa/ofu-open-fin-exchange-webapp/ofu-accounts'),
     ),
   ).toBe(true);
   expect(
     vanguardApiResponseRequiresAuthentication(
-      response(200, 'https://personal1.vanguard.com/ofu-open-fin-exchange-webapp/ofu-accounts'),
+      response(200, 'https://personal1.vanguard.com/usa/ofu-open-fin-exchange-webapp/ofu-accounts'),
     ),
   ).toBe(false);
   expect(
     vanguardApiResponseRequiresAuthentication({
       status: 0,
-      url: 'https://personal1.vanguard.com/ofu-open-fin-exchange-webapp/ofu-accounts',
+      url: 'https://personal1.vanguard.com/usa/ofu-open-fin-exchange-webapp/ofu-accounts',
       headers: {},
       redirected: true,
     }),
@@ -146,7 +146,7 @@ test('Vanguard account discovery moves browser fetch onto the authenticated API 
       );
       return {
         status: 200,
-        url: 'https://personal1.vanguard.com/ofu-open-fin-exchange-webapp/ofu-accounts',
+        url: 'https://personal1.vanguard.com/usa/ofu-open-fin-exchange-webapp/ofu-accounts',
         headers: { 'content-type': 'application/json' },
         bodyBase64: Buffer.from(body).toString('base64'),
         redirected: false,
@@ -157,11 +157,11 @@ test('Vanguard account discovery moves browser fetch onto the authenticated API 
   const accounts = await discoverVanguardAccounts(page);
 
   expect(navigations).toEqual([
-    'https://personal1.vanguard.com/ofu-open-fin-exchange-webapp/ofx-welcome',
+    'https://personal1.vanguard.com/usa/ofu-open-fin-exchange-webapp/ofx-welcome',
   ]);
   expect(requests).toEqual([
     {
-      url: 'https://personal1.vanguard.com/ofu-open-fin-exchange-webapp/ofu-accounts',
+      url: 'https://personal1.vanguard.com/usa/ofu-open-fin-exchange-webapp/ofu-accounts',
       method: 'GET',
       headers: { accept: 'application/json' },
     },
@@ -170,7 +170,7 @@ test('Vanguard account discovery moves browser fetch onto the authenticated API 
 });
 
 function accountDiscoveryPage(...responses: [number, string, string][]) {
-  const welcome = 'https://personal1.vanguard.com/ofu-open-fin-exchange-webapp/ofx-welcome';
+  const welcome = 'https://personal1.vanguard.com/usa/ofu-open-fin-exchange-webapp/ofx-welcome';
   const navigations: string[] = [];
   let requests = 0;
   const page = {
@@ -181,7 +181,7 @@ function accountDiscoveryPage(...responses: [number, string, string][]) {
       const [status, contentType, body] = responses[requests++]!;
       return {
         status,
-        url: 'https://personal1.vanguard.com/ofu-open-fin-exchange-webapp/ofu-accounts',
+        url: 'https://personal1.vanguard.com/usa/ofu-open-fin-exchange-webapp/ofu-accounts',
         headers: { 'content-type': contentType },
         bodyBase64: Buffer.from(body).toString('base64'),
         redirected: false,
@@ -859,13 +859,13 @@ test('Vanguard builds the authenticated activity API request without browser con
   );
 
   expect(request.url).toBe(
-    'https://personal1.vanguard.com/ofu-open-fin-exchange-webapp/ofu-accounts-transactions',
+    'https://personal1.vanguard.com/usa/ofu-open-fin-exchange-webapp/ofu-accounts-transactions',
   );
   expect(request.method).toBe('POST');
   expect(request.headers).toEqual({
     accept: 'application/json, text/plain, */*',
     'content-type': 'application/json',
-    referer: 'https://personal1.vanguard.com/ofu-open-fin-exchange-webapp/ofx-welcome',
+    referer: 'https://personal1.vanguard.com/usa/ofu-open-fin-exchange-webapp/ofx-welcome',
     'x-xsrf-token': 'example-xsrf-token',
   });
   expect(JSON.parse(request.body!)).toEqual({
@@ -946,4 +946,48 @@ test('Vanguard institution code uses direct requests and no fixed browser sleeps
   expect(source).toContain('ofu-accounts-transactions');
   expect(source).toContain('lah-statements-consumer/statements/consumer');
   expect(source).toContain('lah-statements-consumer/statements/pdf');
+});
+
+test('Vanguard recognizes HTML sign-in handoffs before any retry', async () => {
+  for (const body of [
+    '<form action="/my-account/log-on"><button>Continue</button></form>',
+    '<meta content="0; url=https://login.vanguard.com/start" http-equiv="refresh">',
+    '<input autocomplete="section-login username">',
+  ]) {
+    const { page, requests } = accountDiscoveryPage([200, 'text/html', body]);
+    await expect(discoverVanguardAccounts(page)).rejects.toThrow(
+      'VANGUARD_AUTHENTICATION_REQUIRED',
+    );
+    expect(requests()).toBe(1);
+  }
+});
+
+test('Vanguard ignores untrusted links and inert sign-in templates in account HTML', async () => {
+  const body = `<form action="https://example.invalid/login"></form>
+    <script>const text = '<input type="password">'</script>
+    <a href="/my-account/log-on">Log on</a>`;
+  const { page, requests } = accountDiscoveryPage(
+    [200, 'text/html', body],
+    [
+      200,
+      'application/json',
+      JSON.stringify({ accounts: [apiAccount('1111', 'Individual brokerage', 'Brokerage')] }),
+    ],
+  );
+  expect((await discoverVanguardAccounts(page)).map((a) => a.accountLast4)).toEqual(['1111']);
+  expect(requests()).toBe(2);
+});
+
+test('Vanguard requires a trusted secure origin even on portfolio paths', async () => {
+  for (const origin of [
+    'https://example.invalid',
+    'https://login.vanguard.com',
+    'http://investor.vanguard.com',
+  ]) {
+    const page = {
+      url: () => origin + '/en/investor/portfolio/dashboard',
+      locator: () => ({ count: async () => 0 }),
+    } as unknown as Page;
+    expect(await isVanguardAuthenticatedPage(page)).toBe(false);
+  }
 });
