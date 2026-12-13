@@ -1,5 +1,5 @@
 import { useDeferredValue, useEffect, useState } from 'react';
-import { Link, useSearchParams } from 'react-router';
+import { useSearchParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { trpc, trpcClient, queryClient } from '../../api/trpc';
 import { formatCurrency } from '../../utils/formatters';
@@ -12,8 +12,6 @@ import ReviewedTransactions, {
 } from '../transactions/ReviewedTransactions';
 import TransactionDetails from '../transactions/TransactionDetails';
 import MerchantReviewRow from './MerchantReviewRow';
-import SpendingExplorer from '../analytics/SpendingExplorer';
-import SpendingTransactions from '../analytics/SpendingTransactions';
 import './CategoriesWorkspace.css';
 
 type Changes = ReturnType<typeof useReviewedCategories>;
@@ -60,11 +58,27 @@ function ReviewWorkspace({
   const [params, setParams] = useSearchParams();
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
-  const [status, setStatus] = useState<'open' | 'kept'>('open');
+  const reason = params.get('filter');
+  const status = reason === 'kept' ? 'kept' : 'open';
+  const filter =
+    reason === 'uncategorized' || reason === 'conflict' || reason === 'movement'
+      ? reason
+      : undefined;
+  const showAi = params.get('mode') === 'ai';
+  const [opened, setOpened] = useState(showAi);
+  const toggleAi = () => {
+    const next = new URLSearchParams(params);
+    if (showAi) next.delete('mode');
+    else {
+      next.set('mode', 'ai');
+      setOpened(true);
+    }
+    setParams(next);
+  };
   const [offset, setOffset] = useState(0);
   const queue = useQuery(
     trpc.categories.merchantQueue.queryOptions(
-      { search: deferredSearch, status, offset },
+      { search: deferredSearch, status, offset, ...(filter ? { filter } : {}) },
       {
         refetchInterval: (query) =>
           query.state.data?.groups.some((group) =>
@@ -75,6 +89,8 @@ function ReviewWorkspace({
       },
     ),
   );
+  const counts = queue.data?.counts;
+  const count = (n?: number) => (n === undefined ? '' : ' (' + n.toLocaleString() + ')');
   const recommendations = useMutation({
     mutationFn: (groupIds: string[]) =>
       trpcClient.categories.recommendMerchants.mutate({ groupIds }),
@@ -96,19 +112,22 @@ function ReviewWorkspace({
     <>
       <div className="category-workspace__review-toolbar">
         <strong>
-          {queue.data?.totalCount ?? '…'} merchants {status === 'kept' ? 'reviewed' : 'to review'}
+          {queue.data?.totalCount?.toLocaleString() ?? '…'}{' '}
+          {queue.data?.totalCount === 1 ? 'merchant' : 'merchants'}{' '}
+          {status === 'kept' ? 'reviewed' : 'to review'}
         </strong>
         <button
-          className="btn btn--ghost btn--sm"
-          onClick={() => {
-            const next = new URLSearchParams(params);
-            next.set('mode', 'ai');
-            setParams(next);
-          }}
+          className="btn btn--secondary btn--sm"
+          aria-expanded={showAi}
+          aria-controls="batch-suggestions"
+          onClick={toggleAi}
         >
-          AI suggestions
+          {showAi ? 'Hide batch suggestions' : 'Get AI suggestions in bulk'}
         </button>
       </div>
+      <section id="batch-suggestions" hidden={!showAi} aria-label="Batch suggestions">
+        {(showAi || opened) && <TransactionReviewPage embedded />}
+      </section>
       <div className="merchant-review-filters">
         <input
           className="input input--sm"
@@ -122,15 +141,28 @@ function ReviewWorkspace({
         />
         <select
           className="input input--sm"
-          aria-label="Review status"
-          value={status}
+          aria-label="Review filter"
+          value={filter ?? status}
           onChange={(event) => {
-            setStatus(event.target.value as 'open' | 'kept');
+            const next = new URLSearchParams(params);
+            const value = event.target.value;
+            if (value === 'open') next.delete('filter');
+            else next.set('filter', value);
+            setParams(next);
             setOffset(0);
           }}
         >
-          <option value="open">Needs review</option>
-          <option value="kept">Intentional / reviewed</option>
+          <option value="open">All decisions{status === 'open' && count(counts?.all)}</option>
+          <option value="uncategorized">
+            Uncategorized{status === 'open' && count(counts?.uncategorized)}
+          </option>
+          <option value="conflict">
+            Conflicting categories{status === 'open' && count(counts?.conflict)}
+          </option>
+          <option value="movement">
+            Possible transfers{status === 'open' && count(counts?.movement)}
+          </option>
+          <option value="kept">Reviewed</option>
         </select>
       </div>
       {(queue.error || categories.error) && (
@@ -161,7 +193,11 @@ function ReviewWorkspace({
           />
         ))}
         {queue.data?.totalCount === 0 && (
-          <p className="category-workspace__empty">No matching category reviews.</p>
+          <p className="category-workspace__empty">
+            {search || filter || status === 'kept'
+              ? 'No matching category reviews.'
+              : 'All caught up. No category decisions left.'}
+          </p>
         )}
       </section>
       {queue.data && (offset > 0 || queue.data.hasMore) && (
@@ -184,42 +220,6 @@ function ReviewWorkspace({
         </div>
       )}
     </>
-  );
-}
-
-function CategoryExplorer({
-  changes,
-  onInspect,
-}: {
-  changes: Changes;
-  onInspect: (id: string) => void;
-}) {
-  const query = useQuery(trpc.analytics.spendingExplorer.queryOptions({}));
-  return (
-    <section className="category-workspace__explorer" aria-label="Explore categories">
-      <p className="category-workspace__hint">
-        Spending across all active accounts and dates. Drill into a category or merchant to correct
-        its transactions.
-      </p>
-      {query.error && <p role="alert">{query.error.message}</p>}
-      {query.isPending ? (
-        <p role="status">Loading categories…</p>
-      ) : (
-        <SpendingExplorer
-          root={query.data}
-          saving={changes.pending}
-          renderTransactions={(node) => (
-            <SpendingTransactions
-              key={node.id}
-              nodeId={node.id}
-              scope={{}}
-              changes={changes}
-              onInspect={onInspect}
-            />
-          )}
-        />
-      )}
-    </section>
   );
 }
 
@@ -262,8 +262,8 @@ function CategoryBrowser({
         <div>
           <h2>Browse categories</h2>
           <p>
-            All active accounts and dates. Parent categories include their children. Amounts show
-            absolute activity—not spending or net income.
+            Parent categories include their children. Amounts add up all activity across active
+            accounts, regardless of direction.
           </p>
         </div>
       </div>
@@ -274,7 +274,10 @@ function CategoryBrowser({
             aria-label="Find a category"
             placeholder="Find a category…"
             value={search}
-            onChange={(event) => setSearch(event.target.value)}
+            onChange={(event) => {
+              setSearch(event.target.value);
+              setOffset(0);
+            }}
           />
           {browse.isPending && <p role="status">Loading categories…</p>}
           {visible.map((category) => (
@@ -349,57 +352,35 @@ export default function CategoriesWorkspace() {
   const view = categoryWorkspaceView(params);
   const changes = useReviewedCategories();
   const [inspectedId, setInspectedId] = useState<string | null>(null);
-  const ai = view === 'review' && params.get('mode') === 'ai';
-  const navigate = (next: string) => {
-    const query = new URLSearchParams(params);
-    query.set('view', next);
-    query.delete('mode');
-    query.delete('item');
-    setParams(query);
-  };
   return (
     <div className="page category-workspace">
       <header className="page__header">
         <div>
           <h1 className="page__title">Categories</h1>
         </div>
-        <button
-          className="btn btn--ghost btn--sm"
-          onClick={() => navigate(view === 'manage' ? 'review' : 'manage')}
-        >
-          {view === 'manage' ? 'Back to review' : 'Manage categories'}
-        </button>
       </header>
       <nav className="category-workspace__tabs" aria-label="Categories views">
-        <button
-          aria-current={view === 'browse' ? 'page' : undefined}
-          onClick={() => navigate('browse')}
-        >
-          Explore categories
-        </button>
-        <button
-          aria-current={view === 'review' ? 'page' : undefined}
-          onClick={() => navigate('review')}
-        >
-          Review
-        </button>
+        {(
+          [
+            ['review', 'Review inbox'],
+            ['browse', 'Browse'],
+            ['manage', 'Manage categories'],
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            aria-current={view === key ? 'page' : undefined}
+            onClick={() => setParams({ view: key })}
+          >
+            {label}
+          </button>
+        ))}
       </nav>
       <CategoryChangeFeedback state={changes} />
       {view === 'manage' ? (
         <CategoriesPage embedded />
-      ) : ai ? (
-        <>
-          <Link className="category-workspace__back" to="/categories">
-            ← Back to review queue
-          </Link>
-          <TransactionReviewPage embedded />
-        </>
       ) : view === 'browse' ? (
-        params.has('group') ? (
-          <CategoryBrowser changes={changes} onInspect={setInspectedId} />
-        ) : (
-          <CategoryExplorer changes={changes} onInspect={setInspectedId} />
-        )
+        <CategoryBrowser key={params.get('group')} changes={changes} onInspect={setInspectedId} />
       ) : (
         <ReviewWorkspace changes={changes} onInspect={setInspectedId} />
       )}

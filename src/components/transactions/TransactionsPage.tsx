@@ -493,10 +493,10 @@ export default function TransactionsPage() {
                 <button
                   className="btn btn--secondary btn--sm"
                   type="button"
-                  onClick={() => navigate('/categories?view=review&mode=ai')}
-                  title="Review uncategorized merchants with AI"
+                  onClick={() => navigate('/categories?view=review&filter=uncategorized')}
+                  title="Review all uncategorized merchants"
                 >
-                  Review with AI
+                  Review categories
                 </button>
               </div>
             </div>

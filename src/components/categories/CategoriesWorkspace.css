@@ -12,6 +12,7 @@
   flex: 0 1 215px;
 }
 .category-workspace__tabs {
+  flex-wrap: wrap;
   display: flex;
   gap: 6px;
   border-bottom: 1px solid var(--glass-border);
@@ -151,11 +152,11 @@
   color: var(--text-primary);
   font-size: 1rem;
 }
-.category-workspace__back {
-  font-size: 0.85rem;
-}
+
 .category-workspace .category-ai-review {
-  padding: 0;
+  padding: 16px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--glass-border);
 }
 .category-workspace .category-review-controls {
   align-items: center;
@@ -374,9 +375,7 @@
 .merchant-review__secondary:empty {
   display: none;
 }
-.category-workspace__explorer {
-  min-width: 0;
-}
+
 @media (max-width: 1100px) {
   .merchant-review__row {
     gap: 12px;

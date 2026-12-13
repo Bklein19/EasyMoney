@@ -59,7 +59,11 @@ test('category workspace defaults to review while legacy group links browse and 
   const html = render('/categories');
   expect(html).toContain('Categories views');
   const tabs = html.slice(html.indexOf('<nav'), html.indexOf('</nav>'));
-  expect(tabs.indexOf('Explore categories')).toBeLessThan(tabs.indexOf('>Review</button>'));
+  expect(tabs).toContain('Review inbox');
+  expect(tabs.indexOf('Review inbox')).toBeLessThan(tabs.indexOf('>Browse</button>'));
+  expect(html).toContain('Possible transfers');
+  expect(html).toContain('Conflicting categories');
+  expect(html).not.toContain('Get suggestions');
   expect(html).toContain('Merchant category reviews');
   expect(html).not.toContain('One check at a time');
   expect(html).not.toContain('Category review queue');
@@ -111,6 +115,7 @@ test('merchant review offers one split recommendation button and keeps all-histo
       trpc.categories.merchantQueue.queryKey({ search: '', status: 'open', offset: 0 }),
       {
         groups: [group],
+        counts: { all: 1, uncategorized: 1, conflict: 1, movement: 0 },
         totalCount: 1,
         hasMore: false,
         nextOffset: null,
@@ -160,6 +165,7 @@ test('categorized conflicts defer transaction details and intentional decisions 
             historyTargets: [],
           },
         ],
+        counts: { all: 1, uncategorized: 1, conflict: 1, movement: 0 },
         totalCount: 1,
         hasMore: false,
         nextOffset: null,
@@ -207,6 +213,7 @@ test('single-transaction review has one editor, date and nearby activity without
             singleTransaction: { id: 'one', date: '2020-05-26', amount: -10606 },
           },
         ],
+        counts: { all: 1, uncategorized: 1, conflict: 1, movement: 0 },
         totalCount: 1,
         hasMore: false,
         nextOffset: null,
@@ -229,7 +236,8 @@ test('workspace AI review is explicit and does not suggest it reviewed already-c
   expect(html).toContain(
     'Already-categorized entries and your manual choices are not automatically overwritten',
   );
-  expect(html).toContain('Back to review queue');
+  expect(html).toContain('Merchant category reviews');
+  expect(html).toContain('Hide batch suggestions');
   expect(html).not.toContain('Reviewing...');
 });
 
@@ -309,4 +317,10 @@ test('workspace select-shown action counts rendered occurrences, not the rest of
   } finally {
     client.clear();
   }
+});
+
+test('browse always shows the category hierarchy and leaves spending analysis in Analytics', () => {
+  const html = render('/categories?view=browse');
+  expect(html).toContain('Category hierarchy');
+  expect(html).not.toContain('Explore categories');
 });

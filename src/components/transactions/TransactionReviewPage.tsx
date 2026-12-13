@@ -5,7 +5,8 @@ import { Link } from 'react-router';
 import { ChevronRight, X } from 'lucide-react';
 import { useCategories } from '../../hooks/useCategories';
 import { formatCurrency } from '../../utils/formatters';
-import { queryClient, trpc, trpcClient } from '../../api/trpc';
+import { refreshCategoryData } from '../../api/categoryQueries';
+import { trpc, trpcClient } from '../../api/trpc';
 import GroupedCategorySelect from '../shared/GroupedCategorySelect';
 import './TransactionsPage.css';
 
@@ -374,13 +375,7 @@ export default function TransactionReviewPage({ embedded = false }: { embedded?:
         if (nextJob.status === 'completed') {
           setIsAutoApplyingAiCategories(false);
           setAiCategoryUndo(nextJob.undoOperation ?? null);
-          await Promise.all([
-            queryClient.invalidateQueries({ queryKey: trpc.transactions.list.queryKey() }),
-            queryClient.invalidateQueries({
-              queryKey: trpc.transactions.categorizationCoverage.queryKey(),
-            }),
-            queryClient.invalidateQueries({ queryKey: ['app', 'transactions', 'infinite'] }),
-          ]);
+          await refreshCategoryData();
           await handlePreviewAiCategorization();
           if (!cancelled) {
             setAiCategorization((previous) =>
@@ -521,13 +516,7 @@ export default function TransactionReviewPage({ embedded = false }: { embedded?:
         setIgnoredAiQuestionKeys((previous) => new Set([...previous, ...appliedQuestionKeys]));
       }
       setSplitByReviewKey({});
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: trpc.transactions.list.queryKey() }),
-        queryClient.invalidateQueries({
-          queryKey: trpc.transactions.categorizationCoverage.queryKey(),
-        }),
-        queryClient.invalidateQueries({ queryKey: ['app', 'transactions', 'infinite'] }),
-      ]);
+      await refreshCategoryData();
       await handlePreviewAiCategorization();
     } catch (error) {
       setAiCategorizationError(error instanceof Error ? error.message : String(error));
@@ -568,13 +557,7 @@ export default function TransactionReviewPage({ embedded = false }: { embedded?:
         undoOperationId: aiCategoryUndo.id,
       });
       setAiCategoryUndo(null);
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: trpc.transactions.list.queryKey() }),
-        queryClient.invalidateQueries({
-          queryKey: trpc.transactions.categorizationCoverage.queryKey(),
-        }),
-        queryClient.invalidateQueries({ queryKey: ['app', 'transactions', 'infinite'] }),
-      ]);
+      await refreshCategoryData();
       await handlePreviewAiCategorization();
     } catch (error) {
       setAiCategorizationError(error instanceof Error ? error.message : String(error));
@@ -628,15 +611,13 @@ export default function TransactionReviewPage({ embedded = false }: { embedded?:
   return (
     <div className={`${embedded ? 'category-ai-review' : 'page'} transaction-review-page`}>
       <div className="page__header transaction-review-page__header stagger-in">
-        <div>
+        {!embedded && (
           <h1 className="page__title transaction-review-breadcrumbs">
-            <Link to={embedded ? '/categories' : '/transactions'}>
-              {embedded ? 'Categories' : 'Transactions'}
-            </Link>
+            <Link to="/transactions">Transactions</Link>
             <span aria-hidden="true">&gt;</span>
-            <span>{embedded ? 'AI suggestions' : 'Review'}</span>
+            <span>Review</span>
           </h1>
-        </div>
+        )}
         <div className="transaction-review-page__actions">
           <div className="transaction-review-header-actions">
             <div className="transaction-review-sort" aria-label="AI review sort">

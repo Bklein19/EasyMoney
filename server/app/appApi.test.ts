@@ -10226,3 +10226,38 @@ test('sync confirmation scopes a consolidated artifact without rewriting another
     })),
   );
 });
+
+test('merchant inbox counts and filters the full search before paginating decisions', async () => {
+  const accountId = Number(insertRow('accounts', { name: 'Inbox', type: 'checking' }));
+  const first = Number(insertRow('categories', { name: 'Inbox A', type: 'expense' }));
+  const second = Number(insertRow('categories', { name: 'Inbox B', type: 'expense' }));
+  for (let i = 0; i < 29; i++) {
+    const merchant =
+      i >= 27
+        ? 'Split merchant'
+        : 'Merchant ' +
+          String.fromCharCode(65 + (i % 26)) +
+          String.fromCharCode(65 + Math.floor(i / 26)) +
+          ' store';
+    const id = 'inbox-' + i;
+    insertRow('ledgerTransactions', {
+      ledgerTransactionId: id,
+      accountId,
+      date: '2026-04-01',
+      merchant,
+      description: merchant,
+      amountCents: -1000,
+      transactionKind: 'activity',
+    });
+    if (i >= 27) upsertTransactionAnnotation(id, { categoryId: i === 27 ? first : second });
+  }
+  const queue = await caller.categories.merchantQueue({ filter: 'conflict' });
+  expect(queue.counts).toEqual({ all: 28, uncategorized: 27, conflict: 1, movement: 0 });
+  expect(queue.groups.map((g) => g.name)).toEqual(['Split merchant']);
+  expect(
+    (await caller.categories.merchantQueue({ filter: 'uncategorized', offset: 25 })).groups,
+  ).toHaveLength(2);
+  expect(
+    (await caller.categories.merchantQueue({ filter: 'uncategorized', search: 'split' })).counts,
+  ).toMatchObject({ all: 1, uncategorized: 0, conflict: 1 });
+});

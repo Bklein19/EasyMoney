@@ -294,6 +294,7 @@ export const appRouter = t.router({
           .object({
             search: z.string().optional(),
             status: z.enum(['open', 'kept']).optional(),
+            filter: z.enum(['uncategorized', 'conflict', 'movement']).optional(),
             offset: z.number().int().min(0).optional(),
           })
           .optional(),

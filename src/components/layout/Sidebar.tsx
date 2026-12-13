@@ -370,14 +370,14 @@ const Sidebar = ({
                   className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`}
                   onClick={onClose}
                   aria-label={
-                    item.path === '/transactions' && categorizationLabel
-                      ? `Transactions: ${categorizationLabel}`
+                    item.path === '/categories' && categorizationLabel
+                      ? `Categories: ${categorizationLabel}`
                       : item.path === '/import' && importAttention
                         ? `Import: ${importAttention}`
                         : item.label
                   }
                   title={
-                    item.path === '/transactions' && categorizationLabel
+                    item.path === '/categories' && categorizationLabel
                       ? categorizationLabel
                       : item.path === '/import' && importAttention
                         ? importAttention
@@ -388,7 +388,7 @@ const Sidebar = ({
                 >
                   <item.icon size={18} className="sidebar-link-icon" />
                   <span className="sidebar-link-label">{item.label}</span>
-                  {item.path === '/transactions' && uncategorizedCount > 0 && (
+                  {item.path === '/categories' && uncategorizedCount > 0 && (
                     <span className="sidebar-count-badge" aria-hidden="true">
                       {uncategorizedCount.toLocaleString()}
                     </span>
@@ -553,7 +553,7 @@ const Sidebar = ({
                       >
                         <item.icon size={18} />
                         <span>{item.label}</span>
-                        {item.path === '/transactions' && uncategorizedCount > 0 && (
+                        {item.path === '/categories' && uncategorizedCount > 0 && (
                           <span className="sidebar-count-badge" title={categorizationLabel}>
                             {uncategorizedCount.toLocaleString()}
                           </span>

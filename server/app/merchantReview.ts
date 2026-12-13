@@ -304,11 +304,16 @@ export function hasPendingMerchantRecommendations() {
 
 /** Compact merchant-level overview; no model requests and no transaction arrays. */
 export function merchantReviewQueue(
-  input: { search?: string; status?: 'open' | 'kept'; offset?: number } = {},
+  input: {
+    search?: string;
+    status?: 'open' | 'kept';
+    filter?: 'uncategorized' | 'conflict' | 'movement';
+    offset?: number;
+  } = {},
 ) {
   const all = groups();
   const search = input.search?.trim().toLowerCase() ?? '';
-  const matching = all.filter(
+  const searched = all.filter(
     (group) =>
       group.kept === (input.status === 'kept') &&
       (!search ||
@@ -316,6 +321,16 @@ export function merchantReviewQueue(
           .toLowerCase()
           .includes(search)),
   );
+  const counts = {
+    all: searched.length,
+    uncategorized: searched.filter((g) => g.uncategorizedCount > 0).length,
+    conflict: searched.filter((g) => g.conflict).length,
+    movement: searched.filter((g) => g.movement).length,
+  };
+  const filter = input.filter;
+  const matching = filter
+    ? searched.filter((g) => (filter === 'uncategorized' ? g.uncategorizedCount > 0 : g[filter]))
+    : searched;
   const offset = input.offset ?? 0;
   const candidates = new Map(
     previewConservativeCategoryCleanup().candidates.map((candidate) => [
@@ -365,6 +380,7 @@ export function merchantReviewQueue(
         })),
       };
     }),
+    counts,
     totalCount: matching.length,
     hasMore: offset + 25 < matching.length,
     nextOffset: offset + 25 < matching.length ? offset + 25 : null,
