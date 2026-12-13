@@ -1,3 +1,4 @@
+import DataCompleteness from '../shared/DataCompleteness';
 import { useMemo, useState } from 'react';
 import type { FormEvent, ReactNode, UIEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -704,6 +705,7 @@ export default function AnalyticsPage() {
         {renderAnalyticsFilters()}
       </div>
 
+      <DataCompleteness accountIds={accountIds} startDate={startDate} endDate={endDate} />
       {analyticsReportQuery.isError ? (
         failure
       ) : !analyticsReport ? (
@@ -864,7 +866,8 @@ export default function AnalyticsPage() {
               </details>
               <p className="analytics-scope-note">
                 Own-account transfers are excluded. Market gains are in{' '}
-                <Link to="/net-worth">Net Worth</Link> / <Link to="/performance">Performance</Link>.
+                <Link to="/net-worth">Net Worth</Link> /{' '}
+                <Link to="/net-worth?view=performance">Performance</Link>.
               </p>
             </section>
             <SecondaryReport title="Top merchants">
@@ -885,7 +888,7 @@ export default function AnalyticsPage() {
               <p>
                 Investment movements are separate from cash flow. See{' '}
                 <Link to="/net-worth">Net Worth</Link> and{' '}
-                <Link to="/performance">Performance</Link> for balances and gains.
+                <Link to="/net-worth?view=performance">Performance</Link> for balances and gains.
               </p>
               <InvestmentTrends
                 rows={analyticsReport?.investments}

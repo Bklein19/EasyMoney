@@ -50,3 +50,12 @@ test('retired savings shortcut disappears without resetting other sidebar choice
   expect(settings.order).not.toContain('/savings-rate');
   expect(settings.order.slice(0, 2)).toEqual(['/import', '/']);
 });
+test('a pinned Performance view moves to Net Worth once', () => {
+  const paths = ['/performance', '/transactions', '/net-worth'];
+  const prefs = readSidebarPreferences(
+    JSON.stringify({ order: paths, visible: paths.slice(0, 2) }),
+  );
+  expect(prefs.visible).toEqual(['/net-worth', '/transactions']);
+  expect(prefs.order.filter((path) => path === '/net-worth')).toHaveLength(1);
+  expect(prefs.order).not.toContain('/performance');
+});

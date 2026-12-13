@@ -1,3 +1,4 @@
+import DataCompleteness from '../shared/DataCompleteness';
 import { useMemo, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -635,6 +636,7 @@ function BudgetingEditor({
           </div>
         </div>
 
+        <DataCompleteness startDate={period.startDate} endDate={period.endDate} />
         <div className="budgeting-summary grid-4">
           <div className="glass-card kpi-card">
             <div className="kpi-card__label">Period Budget</div>

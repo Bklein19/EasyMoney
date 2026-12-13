@@ -1,3 +1,4 @@
+import DataCompleteness from '../shared/DataCompleteness';
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, SetStateAction } from 'react';
 import Modal from '../shared/Modal';
@@ -421,6 +422,11 @@ export default function TransactionsPage() {
         )}
       </div>
 
+      <DataCompleteness
+        accountIds={filters.accountIds}
+        startDate={filters.startDate}
+        endDate={filters.endDate}
+      />
       <div className="stagger-in">
         <div className="transactions-container" aria-busy={isTransactionsWorking}>
           <div className="transactions-header">

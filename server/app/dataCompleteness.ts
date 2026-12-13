@@ -1,6 +1,5 @@
 import { getDb } from '../database';
 import { localCalendarDate } from './calendarDate';
-import { getDataFreshnessReport } from './dataFreshness';
 
 interface Interval {
   start: string;
@@ -36,9 +35,24 @@ export function getDataCompleteness(
       ? input.endDate.slice(0, 10)
       : today
     : today;
-  const freshness = getDataFreshnessReport({ today: end });
-  const accounts = freshness.accounts.filter(
-    (account) => !input.accountIds || input.accountIds.includes(account.accountId),
+  const accounts = (
+    getDb()
+      .prepare(
+        `SELECT id AS accountId, name AS accountName, institution, status AS accountStatus,
+    freshnessPolicy, reportingClosedOn FROM accounts ORDER BY institution, name`,
+      )
+      .all() as Array<{
+      accountId: number;
+      accountName: string;
+      institution: string | null;
+      accountStatus: string | null;
+      freshnessPolicy: string;
+      reportingClosedOn: string | null;
+    }>
+  ).filter((account) =>
+    input.accountIds
+      ? input.accountIds.includes(account.accountId)
+      : account.accountStatus !== 'archived',
   );
   const ranges = getDb()
     .prepare(
@@ -71,7 +85,7 @@ export function getDataCompleteness(
         .filter((date): date is string => Boolean(date))
         .sort()
         .at(-1) || null;
-    const start = input.startDate?.slice(0, 10) || observedStart?.slice(0, 10) || end;
+
     const declared = accountRanges
       .filter(
         (range) =>
@@ -90,7 +104,15 @@ export function getDataCompleteness(
           /^\d{4}-\d{2}-\d{2}$/.test(range.end) &&
           range.start <= range.end,
       );
-    const gaps = start <= end ? uncoveredIntervals(declared, start, end) : [];
+    const firstEvidence = [observedStart, ...declared.map((range) => range.start)]
+      .filter((date): date is string => Boolean(date && date <= end))
+      .sort()[0];
+    const start = input.startDate?.slice(0, 10) || firstEvidence?.slice(0, 10) || end;
+    const through =
+      account.reportingClosedOn && account.reportingClosedOn < end
+        ? account.reportingClosedOn
+        : end;
+    const gaps = start <= through ? uncoveredIntervals(declared, start, through) : [];
     // Query as-of balances independently: a recent transaction does not refresh an older balance.
     const latestBalance = getDb()
       .prepare(
@@ -111,13 +133,25 @@ export function getDataCompleteness(
     return {
       accountId: account.accountId,
       accountName: account.accountName,
-      closed: account.accountStatus === 'closed',
+      institution: account.institution,
+      archived: account.accountStatus === 'archived',
+      onDemand: account.freshnessPolicy === 'on-demand',
+      closed:
+        account.accountStatus === 'closed' &&
+        (!account.reportingClosedOn || account.reportingClosedOn <= end),
       start,
       end,
       latestTransactionDate,
       latestBalanceDate: latestBalance.date,
       balanceStatus,
-      transactionCoverage: start > end ? 'future' : gaps.length ? 'unverified' : 'declared',
+      transactionCoverage:
+        start > end
+          ? 'future'
+          : start > through
+            ? 'closed'
+            : gaps.length
+              ? 'unverified'
+              : 'declared',
       gaps,
       declaredRangeCount: declared.length,
       observedStart: observedStart || null,

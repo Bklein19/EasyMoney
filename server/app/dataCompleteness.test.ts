@@ -113,3 +113,21 @@ test('historical reports exclude later transactions and future periods never cla
   });
   expect(future.accounts[0]?.transactionCoverage).toBe('future');
 });
+
+test('all-time coverage starts with declared history, stops at closure and respects explicit archived selection', () => {
+  source('2025-11-01', '2025-11-30', 'declared');
+  source('2026-01-01', '2026-01-31', 'declared');
+  const db = getDb();
+  db.prepare("UPDATE accounts SET status='closed',reportingClosedOn=? WHERE id=?").run(
+    '2026-01-31',
+    accountId,
+  );
+  const input = { today: '2026-03-31', accountIds: [accountId] };
+  expect(getDataCompleteness(input).accounts[0]?.gaps).toEqual([
+    { start: '2025-12-01', end: '2025-12-31' },
+  ]);
+  expect(getDataCompleteness({ ...input, endDate: '2025-12-31' }).accounts[0]?.closed).toBe(false);
+  db.prepare("UPDATE accounts SET status='archived' WHERE id=?").run(accountId);
+  expect(getDataCompleteness().accounts.some((row) => row.accountId === accountId)).toBe(false);
+  expect(getDataCompleteness(input).accounts[0]?.archived).toBe(true);
+});

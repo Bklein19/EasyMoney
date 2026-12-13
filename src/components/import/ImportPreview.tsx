@@ -242,7 +242,7 @@ function ImportPreviewContent({
   const invalidateImportDependents = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: trpc.imports.history.queryKey() }),
-      queryClient.invalidateQueries({ queryKey: trpc.dataFreshness.report.queryKey() }),
+      queryClient.invalidateQueries({ queryKey: trpc.dataFreshness.pathKey() }),
       queryClient.invalidateQueries({ queryKey: trpc.accounts.list.queryKey() }),
       queryClient.invalidateQueries({ queryKey: trpc.transactions.list.queryKey() }),
       queryClient.invalidateQueries({ queryKey: ['app', 'transactions', 'infinite'] }),

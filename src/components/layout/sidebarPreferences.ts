@@ -6,7 +6,6 @@ export const SIDEBAR_PATHS = [
   '/budgeting',
   '/backups',
   '/net-worth',
-  '/performance',
   '/retirement',
   '/import',
   '/debug/palette',
@@ -23,6 +22,8 @@ export function readSidebarPreferences(raw: string | null): SidebarPreferences {
     const value = JSON.parse(raw || 'null');
     if (!Array.isArray(value?.order) || !Array.isArray(value?.visible))
       throw new Error('Invalid preferences');
+    // Keep the combined report pinned if Performance was the only pinned view.
+    const mergeViews = (path: unknown) => (path === '/performance' ? '/net-worth' : path);
     const previousDefaults = ['/', '/transactions', '/net-worth', '/import'];
     const usesPreviousDefaults =
       value.visible.length === previousDefaults.length &&
@@ -31,13 +32,14 @@ export function readSidebarPreferences(raw: string | null): SidebarPreferences {
       order: [
         ...new Set<string>(
           value.order
+            .map(mergeViews)
             .filter((path: unknown) => typeof path === 'string' && SIDEBAR_PATHS.includes(path))
             .concat(SIDEBAR_PATHS),
         ),
       ],
       visible: [
         ...new Set<string>(
-          (usesPreviousDefaults ? DEFAULT_PRIMARY_PATHS : value.visible).filter(
+          (usesPreviousDefaults ? DEFAULT_PRIMARY_PATHS : value.visible.map(mergeViews)).filter(
             (path: unknown) => typeof path === 'string' && SIDEBAR_PATHS.includes(path),
           ),
         ),

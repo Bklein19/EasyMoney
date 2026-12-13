@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Link } from 'react-router';
+import DataCompleteness from '../shared/DataCompleteness';
+import { Link, useSearchParams } from 'react-router';
 import {
   ComposedChart,
   Area,
@@ -140,11 +141,12 @@ const series = {
 };
 
 interface NetWorthPageProps {
-  view: 'networth' | 'performance';
   selectedIds?: Set<number>;
 }
 
-export function NetWorthPage({ view, selectedIds: selectedIdsProp }: NetWorthPageProps) {
+export function NetWorthPage({ selectedIds: selectedIdsProp }: NetWorthPageProps) {
+  const [params, setParams] = useSearchParams();
+  const view = params.get('view') === 'performance' ? 'performance' : 'networth';
   const reportQuery = useQuery(trpc.reports.netWorth.queryOptions());
   const report = (reportQuery.data || null) as NetWorthReport | null;
   const [derivativePeriod, setDerivativePeriod] = useState<Period>('month');
@@ -459,15 +461,7 @@ export function NetWorthPage({ view, selectedIds: selectedIdsProp }: NetWorthPag
         <div className="meta">Loading…</div>
       </div>
     );
-  if (report.rows.length === 0) {
-    return (
-      <div className="page">
-        <div className="empty-state">No data yet. Import some files first.</div>
-      </div>
-    );
-  }
-
-  const hasGains = report.rows.some((r) => r.gains_cents !== null);
+  const hasGains = report.rows.some((r) => selectedIds.has(r.account_id) && r.gains_cents !== null);
   const monthlyTicks = calendarTicks(
     data.map((point) => point.month),
     chartWidth,
@@ -523,16 +517,42 @@ export function NetWorthPage({ view, selectedIds: selectedIdsProp }: NetWorthPag
     >
       <div className="page__header report-page__header">
         <div>
-          <h1 className="page__title">{view === 'networth' ? 'Net Worth' : 'Performance'}</h1>
+          <h1 className="page__title">Net Worth</h1>
           <p className="page__subtitle">
             {view === 'networth'
               ? 'Ledger balances, contributions, and investment gains over time.'
               : 'Investment returns calculated from imported balances and cash flows.'}
           </p>
         </div>
+        <div className="segmented-control" role="group" aria-label="Net worth view">
+          {(['networth', 'performance'] as const).map((key) => (
+            <button
+              key={key}
+              className={view === key ? 'active' : ''}
+              aria-pressed={view === key}
+              onClick={() => setParams(key === 'networth' ? {} : { view: key })}
+            >
+              {key === 'networth' ? 'Overview' : 'Performance'}
+            </button>
+          ))}
+        </div>
       </div>
-
-      {view === 'networth' ? (
+      <DataCompleteness
+        accountIds={[...selectedIds]}
+        mode={view === 'performance' ? 'both' : 'balances'}
+      />
+      {!selectedIds.size ? (
+        <div className="empty-state">Select an account to see this report.</div>
+      ) : !report.rows.some((row) => selectedIds.has(row.account_id)) ? (
+        <div className="empty-state">
+          <Link to="/import">Import account history</Link> to see this report.
+        </div>
+      ) : view === 'performance' && !returnRows.length ? (
+        <div className="empty-state">
+          Select an investment account with balance history to see returns.{' '}
+          <Link to="/import">Import statements</Link>
+        </div>
+      ) : view === 'networth' ? (
         <div className="networth-dashboard">
           <div className="networth-dashboard-main">
             <div className="networth-summary">{totalCards}</div>

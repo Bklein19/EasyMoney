@@ -245,14 +245,8 @@ function AppRoutes({ reportSelectedIds }: AppRoutesProps) {
       <Route path="/accounts" element={<AccountsPage />} />
       <Route path="/categories" element={<CategoriesWorkspace />} />
       <Route path="/budgeting" element={<BudgetingPage />} />
-      <Route
-        path="/net-worth"
-        element={<NetWorthPage view="networth" selectedIds={reportSelectedIds} />}
-      />
-      <Route
-        path="/performance"
-        element={<NetWorthPage view="performance" selectedIds={reportSelectedIds} />}
-      />
+      <Route path="/net-worth" element={<NetWorthPage selectedIds={reportSelectedIds} />} />
+      <Route path="/performance" element={<Navigate to="/net-worth?view=performance" replace />} />
       <Route path="/savings-rate" element={<Navigate to="/?view=savings-rate" replace />} />
       <Route path="/retirement" element={<RetirementPage selectedIds={reportSelectedIds} />} />
       <Route path="/investments" element={<Navigate to="/net-worth" replace />} />

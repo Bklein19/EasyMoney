@@ -1,100 +1,144 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router';
+import { CalendarCheck, CalendarSearch } from 'lucide-react';
 import { trpc } from '../../api/trpc';
-
-function calendarDate(value?: string | null) {
-  if (!value) return null;
-  const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) return null;
-  if (value.length === 10) return value;
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-}
+import './DataCompleteness.css';
 
 export default function DataCompleteness({
   accountIds,
   startDate,
   endDate,
+  mode = 'activity',
 }: {
   accountIds?: number[];
   startDate?: string | null;
   endDate?: string | null;
+  mode?: 'activity' | 'balances' | 'both';
 }) {
   const query = useQuery(
     trpc.dataFreshness.completeness.queryOptions({
       accountIds,
-      startDate: calendarDate(startDate),
-      endDate: calendarDate(endDate),
+      startDate: startDate || null,
+      endDate: endDate || null,
     }),
   );
   if (query.error)
     return (
       <p role="alert">
-        Unable to check data completeness.{' '}
-        <button onClick={() => void query.refetch()}>Retry</button>
+        Coverage unavailable.{' '}
+        <button className="btn btn--ghost btn--sm" onClick={() => void query.refetch()}>
+          Retry
+        </button>
       </p>
     );
-  if (!query.data) return <p role="status">Checking report coverage…</p>;
-  const affected = query.data.accounts.filter(
-    (account) =>
-      !account.closed &&
-      (account.transactionCoverage === 'unverified' || account.balanceStatus !== 'current'),
-  );
-  if (!query.data.accounts.length) return null;
-  return (
-    <details
-      className="data-completeness"
-      style={{
-        marginBlock: 16,
-        padding: 12,
-        border: '1px solid var(--glass-border)',
-        borderRadius: 8,
-      }}
-    >
-      <summary>
-        Data coverage ·{' '}
-        {affected.length
-          ? `${affected.length} account${affected.length === 1 ? '' : 's'} need attention`
-          : 'No open accounts need attention'}{' '}
-        · as of {query.data.asOf}
-      </summary>
-      <p>
-        Declared coverage comes from file date ranges for a single account. Unverified dates may
-        include quiet periods. Recent transactions do not refresh an older balance.
+  if (!query.data)
+    return (
+      <p className="data-completeness" role="status">
+        Checking coverage…
       </p>
-      {query.data.accounts.map((account) => (
-        <div key={account.accountId} style={{ marginBlock: 12 }}>
-          <strong>
-            {account.accountName}
-            {account.closed ? ' · closed' : ''}
-          </strong>
-          <div>
-            Latest transaction: {account.latestTransactionDate?.slice(0, 10) || 'none'} · Balance:{' '}
-            {account.latestBalanceDate?.slice(0, 10) || 'none'} · {account.balanceStatus}
-          </div>
-          <div>
-            {account.transactionCoverage === 'future'
-              ? 'This period has not started.'
-              : account.transactionCoverage === 'declared'
-                ? 'Declared file ranges cover the selected period.'
-                : `${account.gaps.length} date range${account.gaps.length === 1 ? '' : 's'} without declared coverage.`}
-          </div>
-          {account.gaps.length > 0 && (
-            <ul>
-              {account.gaps.slice(0, 12).map((gap) => (
-                <li key={gap.start}>
-                  {gap.start} through {gap.end}
-                </li>
+    );
+  if (!query.data.accounts.length) return null;
+  const activity = mode !== 'balances';
+  const balances = mode !== 'activity';
+  const rows = query.data.accounts
+    .map((account) => ({
+      ...account,
+      review:
+        (activity && account.gaps.length > 0) ||
+        (balances && !account.closed && account.balanceStatus !== 'current'),
+    }))
+    .sort((a, b) => Number(b.review) - Number(a.review));
+  const affected = rows.filter((row) => row.review).length;
+  const future = rows.every((row) => row.transactionCoverage === 'future');
+  const Icon = affected ? CalendarSearch : CalendarCheck;
+  return (
+    <details className="data-completeness">
+      <summary>
+        <Icon size={15} aria-hidden="true" />
+        <strong>Data coverage</strong>
+        <span>
+          {future
+            ? 'Future dates'
+            : affected
+              ? `${affected} of ${rows.length} accounts to check`
+              : 'No gaps flagged'}
+        </span>
+        <span>
+          {startDate ? startDate + ' – ' : 'Through '}
+          {future ? endDate : query.data.asOf}
+        </span>
+      </summary>
+      <div className="coverage-list">
+        {activity && (
+          <p>
+            Only explicit date ranges from single-account files verify activity. Unverified dates
+            may include quiet periods.
+            {!startDate &&
+              ' Each account starts at its earliest recorded activity or stated coverage.'}
+          </p>
+        )}
+        {balances && (
+          <p>
+            Balance dates are checked separately. Balances over 30 days old are due for an update.
+          </p>
+        )}
+        {rows.map((row) => (
+          <div className="coverage-row" key={row.accountId}>
+            <div>
+              <strong>{[row.institution, row.accountName].filter(Boolean).join(' · ')}</strong>
+              {row.archived
+                ? ' · Archived'
+                : row.closed
+                  ? ' · Closed'
+                  : row.onDemand
+                    ? ' · On demand'
+                    : ''}
+              {activity && (
+                <p>Latest activity {row.latestTransactionDate?.slice(0, 10) || 'unavailable'}</p>
+              )}
+              {balances && (
+                <p>
+                  Balance {row.latestBalanceDate?.slice(0, 10) || 'unavailable'}
+                  {!row.closed && row.latestBalanceDate && ' · ' + row.balanceStatus}
+                </p>
+              )}
+            </div>
+            {activity &&
+              (row.gaps.length ? (
+                <details>
+                  <summary>
+                    {row.gaps.length} unverified {row.gaps.length === 1 ? 'range' : 'ranges'}
+                  </summary>
+                  {row.gaps.map((gap) => (
+                    <div key={gap.start}>
+                      {gap.start} – {gap.end}
+                    </div>
+                  ))}
+                </details>
+              ) : (
+                <span>
+                  {future
+                    ? 'Period ahead'
+                    : row.transactionCoverage === 'closed'
+                      ? 'After closure'
+                      : 'Activity covered'}
+                </span>
               ))}
-            </ul>
-          )}
-          {account.gaps.length > 12 && (
-            <p>{account.gaps.length - 12} additional unverified ranges.</p>
-          )}
-          <Link to={`/import?accountId=${account.accountId}`}>
-            Import data for {account.accountName}
-          </Link>
-        </div>
-      ))}
+            {row.review &&
+              !future &&
+              (row.archived ? (
+                <Link to="/accounts">Manage account</Link>
+              ) : (
+                <Link
+                  to={`/import?accountId=${row.accountId}`}
+                  aria-label={`Update ${row.accountName}`}
+                >
+                  Update account
+                </Link>
+              ))}
+          </div>
+        ))}
+      </div>
     </details>
   );
 }

@@ -42,7 +42,7 @@ export function useAccounts(options: { includeArchived?: boolean } = {}) {
 
     const result = await trpcClient.accounts.updateMetadata.mutate({ id, changes });
     await queryClient.invalidateQueries({ queryKey: trpc.accounts.list.queryKey() });
-    await queryClient.invalidateQueries({ queryKey: trpc.dataFreshness.report.queryKey() });
+    await queryClient.invalidateQueries({ queryKey: trpc.dataFreshness.pathKey() });
     return result;
   }
 

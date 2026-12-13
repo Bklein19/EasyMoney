@@ -22,7 +22,6 @@ import {
   Download,
   ChartNoAxesCombined,
   ChartColumnIncreasing,
-  LineChart,
   Banknote,
   PanelLeftClose,
   PanelLeftOpen,
@@ -48,7 +47,7 @@ import './Sidebar.css';
 import './SidebarTitleMotion.css';
 import { sidebarTitleMotion } from './sidebarTitleMotion';
 
-const REPORT_ROUTES = new Set(['/net-worth', '/performance', '/retirement']);
+const REPORT_ROUTES = new Set(['/net-worth', '/retirement']);
 const SIDEBAR_WIDTH_KEY = 'easymoney:sidebar-width';
 const SIDEBAR_MIN_WIDTH = 168;
 const SIDEBAR_MAX_WIDTH = 520;
@@ -189,7 +188,6 @@ const Sidebar = ({
     { path: '/backups', label: 'Backups', icon: DatabaseBackup },
     { path: '/debug/palette', label: 'Color palette', icon: Settings2 },
     { path: '/net-worth', label: 'Net Worth', icon: ChartNoAxesCombined },
-    { path: '/performance', label: 'Performance', icon: LineChart },
     { path: '/retirement', label: 'Retirement', icon: Landmark },
     { path: '/import', label: 'Import', icon: Download },
   ];
